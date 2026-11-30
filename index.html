@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tanmay Shivsharan — Design, Code & Motion</title>
+  <meta name="description" content="Designer, video editor and developer at IIT Gandhinagar. Posters, reels, websites and web apps.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="wrap topbar">
+    <a href="#top" class="brand"><span class="brand-mark">✳</span>Tanmay Shivsharan</a>
+    <nav class="nav">
+      <a href="#work">Work</a>
+      <a href="#code">Code</a>
+      <a href="#services">Services</a>
+      <a href="#about">About</a>
+      <a href="#contact">Contact</a>
+    </nav>
+    <span class="availability">Taking projects &amp; internships</span>
+  </header>
+
+  <main id="top">
+    <section class="wrap hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Designer · Editor · Developer</p>
+        <h1>
+          <span class="line">Design that</span>
+          <span class="line"><em class="serif">feels,</em> code</span>
+          <span class="line">that <span class="outline">works.</span></span>
+        </h1>
+        <p class="intro">
+          I'm Tanmay, a Materials Engineering student at IIT Gandhinagar. I make posters, campaigns and
+          reels for people and brands, and I build the websites and web apps to go with them.
+        </p>
+        <div class="hero-actions">
+          <a class="button" href="#contact">Start a project <span>↗</span></a>
+          <a class="text-link" href="#work">See the work ↘</a>
+          <a class="text-link" id="cv-link" href="Tanmay_Shivsharan_CV.pdf" target="_blank" hidden>CV ↗</a>
+        </div>
+      </div>
+
+      <div class="hero-art">
+        <button class="gen-poster" id="gen-poster" type="button" aria-label="Shuffle the poster">
+          <div class="gen-shapes" id="gen-shapes"></div>
+          <small class="gen-top">T.S. / Studio <span id="gen-num">001</span></small>
+          <strong class="gen-word" id="gen-word">MAKE<br><i>noise</i></strong>
+          <small class="gen-bottom">Click to remix ↻</small>
+        </button>
+        <svg class="badge" viewBox="0 0 120 120" aria-hidden="true">
+          <defs><path id="circle" d="M60,60 m-46,0 a46,46 0 1,1 92,0 a46,46 0 1,1 -92,0"/></defs>
+          <text><textPath href="#circle">design ✳ code ✳ motion ✳ design ✳ code ✳ motion ✳</textPath></text>
+        </svg>
+      </div>
+    </section>
+
+    <div class="ticker" aria-hidden="true">
+      <div class="ticker-track" id="ticker"></div>
+    </div>
+
+    <section class="wrap section" id="work">
+      <div class="section-head reveal">
+        <div>
+          <p class="section-tag">01 / Selected design work</p>
+          <h2>Ideas with a <em class="serif">point of view.</em></h2>
+        </div>
+        <p class="section-note">Campaign work for Blithchron, IIT Gandhinagar. Each card links to the published post.</p>
+      </div>
+      <div class="posters">
+        <a class="poster-card reveal" href="https://www.instagram.com/p/DZ9ZVHkk0A3/" target="_blank" rel="noopener">
+          <div class="poster-art art-1">
+            <div class="poster">
+              <small>Blithchron / Pride Month / 2026</small>
+              <span class="poster-shape"></span>
+              <strong>PRIDE<br><i>tides</i></strong>
+              <em>Love moves every way</em>
+            </div>
+          </div>
+          <div class="poster-info">
+            <div>
+              <h3>Pride Beneath the Waves</h3>
+              <p>Social campaign · with Shivali Viradiya</p>
+            </div>
+            <span class="meta-link">View ↗</span>
+          </div>
+        </a>
+        <a class="poster-card reveal" href="https://www.instagram.com/p/DYribwSk5Pt/" target="_blank" rel="noopener">
+          <div class="poster-art art-2">
+            <div class="poster">
+              <small>Blithchron / Campus life / 2026</small>
+              <span class="poster-shape"></span>
+              <strong>VIBE<br><i>check</i></strong>
+              <em>Feral mode: on</em>
+            </div>
+          </div>
+          <div class="poster-info">
+            <div>
+              <h3>Vibe Check: Feral</h3>
+              <p>Social campaign</p>
+            </div>
+            <span class="meta-link">View ↗</span>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <section class="wrap section" id="code">
+      <div class="section-head reveal">
+        <div>
+          <p class="section-tag">02 / Things I've built</p>
+          <h2>Code, <em class="serif">shipped.</em></h2>
+        </div>
+        <p class="section-note">Full-stack apps and hardware side projects. The live ones run on free servers, so give them a few seconds to wake up.</p>
+      </div>
+      <div class="projects" id="project-list"></div>
+    </section>
+
+    <section class="wrap section" id="services">
+      <div class="section-head reveal">
+        <div>
+          <p class="section-tag">03 / Freelance</p>
+          <h2>From first sketch <em class="serif">to final deploy.</em></h2>
+        </div>
+        <p class="section-note">Projects start at <b>₹2,500</b>. Tell me what you're making and I'll suggest the right next step.</p>
+      </div>
+      <div class="services">
+        <div class="service reveal"><span>01</span><h3>Social media design</h3><p>Distinctive posts and campaign sets that look like one family.</p></div>
+        <div class="service reveal"><span>02</span><h3>Event posters</h3><p>Loud, clear visuals for gigs, fests and launches.</p></div>
+        <div class="service reveal"><span>03</span><h3>Short-form video</h3><p>Reels with sharp cuts, rhythm and captions.</p></div>
+        <div class="service reveal"><span>04</span><h3>Merch graphics</h3><p>Wearable ideas with some character.</p></div>
+        <div class="service reveal wide"><span>05</span><h3>Websites &amp; web apps</h3><p>From a one-page portfolio to a full app with logins, a database and live updates. Built with React and Node, deployed and ready to share.</p></div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="research">
+      <div class="section-head reveal">
+        <div>
+          <p class="section-tag">04 / Research</p>
+          <h2>On <em class="serif">paper.</em></h2>
+        </div>
+      </div>
+      <div class="papers">
+        <a class="paper reveal" href="https://doi.org/10.55041/ISJEM07900" target="_blank" rel="noopener">
+          <span class="meta">ISJEM · Vol. 5, Issue 6 · June 2026</span>
+          <h3>Review on Digital Designing Approaches: A Focus on FPGA Technology</h3>
+          <span class="paper-link">Read paper ↗</span>
+        </a>
+        <div class="paper reveal">
+          <span class="meta">Accepted · 2026 · with S. S. Mahajan &amp; N. M. Patil</span>
+          <h3>Innovative Practices in Reshaping the IT Business Ecosystem</h3>
+          <span class="paper-link muted">Link coming soon</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section about" id="about">
+      <div class="about-mark reveal" aria-hidden="true">
+        <span>T</span><span>S</span>
+        <small>Curious by nature<br>creative by choice</small>
+      </div>
+      <div class="reveal">
+        <p class="section-tag">05 / About</p>
+        <h2>Half engineer, <em class="serif">half artist.</em></h2>
+        <p class="intro">
+          I study Materials Engineering at IIT Gandhinagar, but most of my time goes into making things:
+          campaign visuals for Blithchron, videos with Vinteo, and representing IITGN at the Inter IIT
+          Cultural Meet 8.0. On the other side, I write code, tinker with Arduino and have published
+          work on FPGA design.
+        </p>
+        <div class="toolkit">
+          <div><h3>Design &amp; video</h3><p>Illustrator · DaVinci Resolve · Typography · Motion</p></div>
+          <div><h3>Web</h3><p>React · Node.js · Express · MongoDB · Socket.io</p></div>
+          <div><h3>Also</h3><p>Python · C/C++ · Verilog · Arduino</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section contact" id="contact">
+      <p class="section-tag reveal">06 / Have a project?</p>
+      <h2 class="contact-title reveal">Let's make<br><em class="serif">something good.</em></h2>
+      <div class="contact-row reveal">
+        <a class="button big" href="mailto:tanmayshivsharan2008@gmail.com?subject=Let%27s%20work%20together">Start a conversation <span>↗</span></a>
+        <div class="contact-links">
+          <a href="mailto:tanmayshivsharan2008@gmail.com">Email</a>
+          <a href="tel:+919833066483">+91 98330 66483</a>
+          <a href="https://www.instagram.com/tannnmayyy.__/" target="_blank" rel="noopener">Instagram</a>
+          <a href="https://www.linkedin.com/in/tanmay-shivsharan-14828b44b" target="_blank" rel="noopener">LinkedIn</a>
+          <a href="https://github.com/MonkeyD-Luffy56" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <span>© 2026 Tanmay Shivsharan</span>
+    <span>Gandhinagar, India · Working remotely</span>
+    <a href="#top">Back to top ↑</a>
+  </footer>
+
+  <script src="main.js"></script>
+</body>
+</html>
