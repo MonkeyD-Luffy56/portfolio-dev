@@ -393,7 +393,7 @@ void picDrain() {                               // draw up to 4 finished rows pe
 
 // ---------------- phone commands ----------------
 // T<sec> clock  M<n> mood  C<n> colour  L<x>,<y> look  S shake  N noise  P pet  Q1/Q0 mute
-// V<0-9> your voice  F1/F0 face seen  X/W<text>/Y chat subtitle  I.../K picture
+// V<0-9> your voice  F1/F0 face seen  X/W<text>/Y chat subtitle  I.../K picture  D0/D1 time/date
 const int QN = 10;
 char q[QN][21];
 volatile int qHead = 0, qTail = 0;
@@ -458,6 +458,7 @@ void handle(const char *c) {
     case 'Y': if (say[0]) { interact(); if (mode != M_EYES) toEyes(); startSubtitle(); beep(1500, 30); } break;
     case 'I': picStart(c); break;
     case 'K': rTail = rHead; if (mode == M_PIC) toEyes(); break;
+    case 'D': show(v ? M_DATE : M_TIME, 4000); break;
   }
 }
 

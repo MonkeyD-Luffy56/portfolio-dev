@@ -1,0 +1,434 @@
+/*
+  DESK MASCOT - TWIN EYES (two round screens, no green board)
+  UNO R4 WiFi + 2x GC9A01 1.28" round screens. One big eye per screen.
+  Everything else comes from the phone: tanmay-shivsharan.vercel.app/mascot-remote.html (Bluefy)
+    camera -> eyes follow you, voice -> listening face, chat -> subtitles, tilt, shake, moods,
+    colours, photos/videos, clock.  No buttons, sensors or sound on the board itself.
+
+  WIRING (both screens share everything except CS)
+    screen pin   LEFT eye   RIGHT eye
+    SCL / SCK    D13        D13
+    SDA / MOSI   D11        D11
+    DC           D9         D9
+    RST          D8         D8
+    CS           D10        D7      <- the only different wire
+    VCC          3.3V       3.3V
+    GND          GND        GND
+  Libraries: Adafruit GC9A01A, Adafruit GFX, ArduinoBLE
+
+  Crash safety: Bluetooth callbacks only queue data, all drawing happens in loop(),
+  the colour is saved only while no phone is connected, a 5 s watchdog restarts a frozen board.
+*/
+#include "RTC.h"
+#include <SPI.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_GC9A01A.h>
+#include <ArduinoBLE.h>
+#include <EEPROM.h>
+#include <WDT.h>
+
+const uint32_t SPI_HZ = 16000000;    // lower to 8000000 if the picture looks broken
+const unsigned long BORED_AFTER = 300000;
+
+// mood numbers must match the phone page (HOT and COLD are unused)
+enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED, LISTENING, NMOODS };
+enum Mode { M_EYES, M_TIME, M_DATE, M_MSG, M_PIC };
+
+Adafruit_GC9A01A eyeL(10, 9, -1), eyeR(7, 9, -1);    // reset pin is handled by hand (shared)
+Adafruit_GC9A01A *scr[2] = {&eyeL, &eyeR};
+const int RST_PIN = 8;
+
+// each eye is drawn in 5 horizontal strips through this small buffer (a whole screen won't fit in RAM)
+const int RW = 160, RH = 170, RX = 40, RY = 30, BAND = 34;
+GFXcanvas16 band(RW, BAND);
+int bandY = 0;                        // which strip is being drawn
+
+BLEService svc("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001");
+BLECharacteristic cmdCh ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002", BLEWrite | BLEWriteWithoutResponse, 20);
+BLECharacteristic statCh("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003", BLERead | BLENotify, 32);
+BLECharacteristic imgCh ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0004", BLEWrite | BLEWriteWithoutResponse, 180);
+
+uint16_t BLACK = 0, WHITE = 0xFFFF, PINK, MAIN, DIM, LIGHT;
+int imin(int a, int b) { return a < b ? a : b; }
+int imax(int a, int b) { return a > b ? a : b; }
+uint16_t c565(int r, int g, int b) { return ((r & 248) << 8) | ((g & 252) << 3) | (b >> 3); }
+
+// ---------------- colour themes ----------------
+const char *THEME[5] = {"AMBER", "BLUE", "CORAL", "LILAC", "GREEN"};
+const uint8_t COL[5][3]   = {{255,165,30}, {60,170,255}, {255,110,90}, {200,150,255}, {120,240,140}};
+const uint8_t SCARE[5][3] = {{170,210,255}, {255,240,150}, {160,240,255}, {180,255,210}, {225,190,255}};
+int theme = 0;
+unsigned long saveAt = 0;
+void setTheme(int t) {
+  theme = t; const uint8_t *c = COL[t];
+  MAIN = c565(c[0], c[1], c[2]);
+  DIM = c565(c[0] * 43 / 100, c[1] * 43 / 100, c[2] * 43 / 100);
+  LIGHT = c565((c[0] + 510) / 3, (c[1] + 510) / 3, (c[2] + 510) / 3);
+}
+
+// ---------------- moods ----------------
+unsigned long until[NMOODS];
+Mood mood = NORMAL, cycleMood = NORMAL;
+unsigned long cycleUntil = 0, lastInteract = 0, napUntil = 0, nextNap = 0, nextYawn = 0;
+bool napping = false, wasSpecial = false;
+int voiceLevel = 0;
+int hourNow() { RTCTime t; RTC.getTime(t); return t.getHour(); }
+void hold(Mood m, unsigned long ms) { until[m] = millis() + ms; }
+bool on(Mood m) { return millis() < until[m]; }
+
+void interact() {
+  if (mood == SLEEPY) { napping = false; until[SLEEPY] = 0; nextNap = millis() + random(40000, 90000); hold(SURPRISED, 1200); }
+  else if (mood == BORED) hold(HAPPY, 3000);
+  lastInteract = millis();
+}
+
+Mood pickMood() {
+  unsigned long now = millis();
+  int h = hourNow();
+  bool special = napping;
+  for (int m = 0; m < NMOODS; m++) if (now < until[m]) special = true;
+  if (wasSpecial && !special) { cycleMood = NORMAL; cycleUntil = now + random(4000, 7000); }
+  wasSpecial = special;
+  const Mood first[] = {LOVE, SURPRISED, DIZZY, CONFUSED, LISTENING};
+  for (Mood m : first) if (on(m)) return m;
+  if (h < 6) {                                         // night: short naps
+    if (napping && now > napUntil) { napping = false; nextNap = now + random(40000, 90000); }
+    if (!napping && now >= nextNap) { napping = true; napUntil = now + random(5000, 8000); }
+    if (napping) return SLEEPY;
+  } else napping = false;
+  if (h == 23 && now >= nextYawn) { hold(SLEEPY, 3000); nextYawn = now + random(120000, 300000); }
+  if (on(SLEEPY)) return SLEEPY;
+  if (on(HAPPY))  return HAPPY;
+  if (now - lastInteract > BORED_AFTER) return BORED;
+  if (now > cycleUntil) {                              // normal 60 %, happy 30 %, confused 10 %
+    int r = random(100);
+    cycleMood = r < 60 ? NORMAL : r < 90 ? HAPPY : (cycleMood == CONFUSED ? NORMAL : CONFUSED);
+    cycleUntil = now + (cycleMood == NORMAL ? random(20000, 60000) : cycleMood == HAPPY ? random(8000, 15000) : random(3000, 5000));
+  }
+  return cycleMood;
+}
+
+// ---------------- drawing one eye ----------------
+float T, lookX, lookY, blink, pulse, curW[2] = {100, 100}, curH[2] = {120, 120}, curOY[2];
+float phoneLX, phoneLY;
+unsigned long phoneLookAt = 0;
+uint8_t eR, eG, eB;
+uint16_t eyeCol(float k) { k = k > 1 ? 1 : k; return c565(eR * k, eG * k, eB * k); }
+
+// all coordinates are in the 160x170 eye area; bandY shifts them into the current strip
+void rr(int x, int y, int w, int h, int r, uint16_t c) { band.fillRoundRect(x, y - bandY, w, h, r, c); }
+void rect(int x, int y, int w, int h, uint16_t c)       { band.fillRect(x, y - bandY, w, h, c); }
+void circ(int x, int y, int r, uint16_t c)              { band.fillCircle(x, y - bandY, r, c); }
+
+void bigEye(int cx, int cy, int w, int h, float shut) {
+  int x = cx - w / 2, y = cy - h / 2, r = imin(26, h / 2);
+  rr(x - 6, y - 6, w + 12, h + 12, r + 6, eyeCol(0.35 + 0.1 * pulse));                 // glow
+  rr(x, y, w, h, r, eyeCol(0.85 + 0.15 * pulse));
+  if (h > 16) for (int sy = y + 5; sy < y + h - 4; sy += 6) rect(x + 5, sy, w - 10, 2, eyeCol(0.62));   // scanlines
+  int shY = y + (int)fmod(T * 70, h + 40) - 20;                                         // shimmer
+  if (h > 30 && shY > y + 4 && shY < y + h - 6) rect(x + 8, shY, w - 16, 3, LIGHT);
+  if (shut > 0.01) {                                                                    // eyelid
+    rect(0, 0, RW, y - 6 + (int)(shut * (h + 14)), BLACK);
+    if (shut > 0.85) rr(x, cy + h / 2 - 6, w, 6, 3, eyeCol(0.8));
+  }
+}
+
+void drawEye(int side) {
+  band.fillScreen(BLACK);
+  int cx = RW / 2, cy = RH / 2;
+  eR = COL[theme][0]; eG = COL[theme][1]; eB = COL[theme][2];
+  if (mood == LOVE) {
+    int s = 30 + (((int)(T * 4)) % 4 == 0 ? 4 : 0), hy = cy - 12 + (int)(5 * sin(T * 6));
+    circ(cx - s * 3 / 4, hy, s, PINK); circ(cx + s * 3 / 4, hy, s, PINK);
+    band.fillTriangle(cx - s * 17 / 10, hy + s / 3 - bandY, cx + s * 17 / 10, hy + s / 3 - bandY, cx, hy + 2 * s + 8 - bandY, PINK);
+    circ(cx - s, hy - s / 3, 6, WHITE);
+    return;
+  }
+  if (mood == DIZZY) {
+    float rot = T * 6 * (side ? -1 : 1);
+    for (float a = 0; a < 4 * PI; a += 0.18) circ(cx + 5.5 * a * cos(a + rot), cy + 5.5 * a * sin(a + rot), 5, MAIN);
+    return;
+  }
+  float shut = 0;
+  int ox = 0, oy = 0, jit = 0, bob = 0;
+  switch (mood) {
+    case NORMAL:    ox = lookX; oy = lookY; shut = blink; break;
+    case HAPPY:     ox = lookX; bob = 9 * sin(T * 10); break;
+    case SCARED:    jit = ((int)(T * 30)) % 2 ? 3 : -3; eR = SCARE[theme][0]; eG = SCARE[theme][1]; eB = SCARE[theme][2]; break;
+    case SLEEPY:    shut = 0.55 + 0.1 * sin(T * 1.5); break;
+    case BORED:     ox = lookX / 2; shut = 0.45 + 0.55 * blink; eR = eR * 7 / 10; eG = eG * 7 / 10; eB = eB * 7 / 10; break;
+    case CONFUSED:  ox = lookX / 2; shut = blink; break;
+    case LISTENING: ox = lookX; oy = lookY - voiceLevel * 2; shut = blink / 2; break;
+    default: break;
+  }
+  bigEye(cx + ox + jit, cy + oy + (int)curOY[side] + bob, curW[side], imax(8, curH[side]), shut);
+  if (side == 1 && (mood == SLEEPY || mood == CONFUSED)) {          // little z / ? in the corner
+    band.setTextColor(MAIN);
+    band.setTextSize(mood == SLEEPY ? 3 : 4);
+    band.setCursor(RW - 34, 2 - bandY);
+    band.print(mood == SLEEPY ? (((int)(T / 0.7)) % 2 ? "Z" : "z") : "?");
+  }
+}
+
+void eyeTargets(int side) {           // glide sizes once per frame (not once per strip)
+  float tw = 100, th = 120, toy = 0;
+  if (mood == HAPPY) { tw = 116; th = 40; } else if (mood == SURPRISED) { tw = 120; th = 150; }
+  else if (mood == SCARED) { tw = 80; th = 100; } else if (mood == SLEEPY) tw = 104;
+  else if (mood == BORED) tw = 108; else if (mood == HIDING) th = 8;
+  else if (mood == CONFUSED && side) { th = 40; toy = -26; }
+  else if (mood == LISTENING) { tw = 108; th = 124 + voiceLevel * 3; }
+  curW[side] += (tw - curW[side]) * 0.35; curH[side] += (th - curH[side]) * 0.35; curOY[side] += (toy - curOY[side]) * 0.35;
+}
+
+// ---------------- subtitles (chat replies, typed under the right eye) ----------------
+char say[84], subL[3][26];
+int subN = 0, subTotal = 0, subDrawn = 0;
+unsigned long subStart = 0, subUntil = 0;
+void startSubtitle() {
+  subN = subTotal = 0;
+  int len = strlen(say), i = 0;
+  while (i < len && subN < 3) {
+    while (i < len && say[i] == ' ') i++;
+    int end = imin(i + 24, len);
+    if (end < len) { int sp = end; while (sp > i && say[sp] != ' ') sp--; if (sp > i) end = sp; }
+    int k = imin(end - i, 24);
+    memcpy(subL[subN], say + i, k); subL[subN][k] = 0; subTotal += k; subN++; i = end;
+  }
+  subDrawn = 0; subStart = millis(); subUntil = subStart + subTotal * 40UL + 4000;
+  scr[1]->fillRect(0, 202, 240, 38, BLACK);
+}
+void drawSubtitle() {
+  if (!subN) return;
+  if (millis() > subUntil) { scr[1]->fillRect(0, 202, 240, 38, BLACK); subN = 0; return; }
+  int want = imin(subTotal, (millis() - subStart) / 40), n = 0;
+  scr[1]->setTextSize(1); scr[1]->setTextColor(LIGHT, BLACK);
+  for (int l = 0; l < subN; l++) {
+    int len = strlen(subL[l]);
+    for (int c = 0; c < len; c++, n++) {
+      if (n < subDrawn) continue;
+      if (n >= want) { subDrawn = want; return; }
+      scr[1]->setCursor(120 - len * 3 + c * 6, 203 + l * 10); scr[1]->print(subL[l][c]);
+    }
+  }
+  subDrawn = want;
+}
+
+void renderEyes() {
+  unsigned long now = millis();
+  T = now / 1000.0;
+  mood = pickMood();
+  static unsigned long nextGlance = 3000, glanceEnd = 0, nextBlink = 2000, blinkAt = 0;
+  static float gx, gy;
+  static bool dbl;
+  if (now >= nextGlance) { gx = random(2) ? 18 : -18; gy = random(-8, 6); glanceEnd = now + random(700, 1500); nextGlance = now + random(5000, 10000); }
+  float tx = now < glanceEnd ? gx : 0, ty = now < glanceEnd ? gy : 0;
+  if (now - phoneLookAt < 1500) { tx = phoneLX * 2; ty = phoneLY * 2; }
+  lookX += (tx - lookX) * 0.3; lookY += (ty - lookY) * 0.3;
+  if (now >= nextBlink) { blinkAt = now; dbl = random(100) < 15; nextBlink = now + random(2000, 6000); }
+  unsigned long b = now - blinkAt;
+  blink = b < 250 ? sin(b / 250.0 * PI) : (dbl && b >= 330 && b < 580) ? sin((b - 330) / 250.0 * PI) : 0;
+  pulse = 0.5 + 0.5 * sin(T * 2.5);
+  for (int s = 0; s < 2; s++) {
+    eyeTargets(s);
+    for (bandY = 0; bandY < RH; bandY += BAND) {
+      drawEye(s);
+      scr[s]->drawRGBBitmap(RX, RY + bandY, band.getBuffer(), RW, BAND);
+    }
+  }
+  drawSubtitle();
+}
+
+// ---------------- clock screens (hours left eye, minutes right eye) ----------------
+Mode mode = M_EYES;
+unsigned long infoUntil = 0;
+int lastShown = -1;
+char msg[16];
+const char *MON[12] = {"JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"};
+void text(int s, const char *t, int y, int size, uint16_t c) {
+  scr[s]->setTextSize(size); scr[s]->setTextColor(c, BLACK);
+  scr[s]->setCursor(120 - (int)strlen(t) * 3 * size, y); scr[s]->print(t);
+}
+void clearBoth() { scr[0]->fillScreen(BLACK); scr[1]->fillScreen(BLACK); }
+void toEyes() { mode = M_EYES; clearBoth(); subDrawn = 0; }
+void show(Mode m, unsigned long ms) { mode = m; infoUntil = millis() + ms; lastShown = -1; clearBoth(); }
+void flashMsg(const char *s, unsigned long ms) { strncpy(msg, s, 15); msg[15] = 0; show(M_MSG, ms); }
+
+void drawInfo() {
+  RTCTime t; RTC.getTime(t);
+  int h = t.getHour(), m = t.getMinutes();
+  if (mode == M_TIME && h * 60 + m == lastShown) return;
+  if (mode != M_TIME && lastShown == 0) return;
+  lastShown = mode == M_TIME ? h * 60 + m : 0;
+  char b[12];
+  for (int s = 0; s < 2; s++) scr[s]->fillRect(20, 70, 200, 110, BLACK);
+  if (mode == M_TIME) {
+    sprintf(b, "%d", h % 12 ? h % 12 : 12); text(0, b, 85, 9, MAIN);
+    sprintf(b, "%02d", m); text(1, b, 85, 9, MAIN);
+    text(1, h < 12 ? "AM" : "PM", 160, 2, DIM);
+  }
+  if (mode == M_DATE) {
+    sprintf(b, "%d", t.getDayOfMonth()); text(0, b, 85, 9, MAIN);
+    text(1, MON[Month2int(t.getMonth()) - 1], 95, 6, MAIN);
+  }
+  if (mode == M_MSG) text(0, msg, 108, 3, MAIN), text(1, msg, 108, 3, MAIN);
+}
+
+// ---------------- pictures (same picture on both eyes) ----------------
+const int RING = 512;
+uint8_t ring[RING];
+volatile int rHead = 0, rTail = 0;
+int imW, imH, imFmt, imSc, imX, imY, imRow, imFill;
+void picStart(const char *c) {
+  int w = 0, h = 0, f = 0, sc = 2, clr = 1;
+  sscanf(c + 1, "%d,%d,%d,%d,%d", &w, &h, &f, &sc, &clr);
+  if (w < 1 || h < 1 || sc < 1 || w * sc > 240 || h * sc > 240 || w * (f ? 1 : 2) > 240) return;
+  imW = w; imH = h; imFmt = f; imSc = sc; imX = (240 - w * sc) / 2; imY = (240 - h * sc) / 2; imRow = imFill = 0;
+  if (mode != M_PIC || clr) clearBoth();
+  mode = M_PIC; infoUntil = millis() + 60000;
+}
+void picDrain() {
+  uint8_t  *row = (uint8_t *)band.getBuffer();          // borrows the eye strip buffer
+  uint16_t *line = band.getBuffer() + 256;
+  int rowBytes = imW * (imFmt ? 1 : 2);
+  for (int done = 0; done < 3 && rTail != rHead && imRow < imH; ) {
+    row[imFill++] = ring[rTail]; rTail = (rTail + 1) % RING;
+    if (imFill < rowBytes) continue;
+    for (int x = 0; x < imW; x++) {
+      uint16_t c;
+      if (!imFmt) c = (row[2 * x] << 8) | row[2 * x + 1];
+      else { uint8_t v = row[x]; c = ((v >> 5) * 31 / 7) << 11 | (((v >> 2) & 7) * 63 / 7) << 5 | (v & 3) * 31 / 3; }
+      for (int k = 0; k < imSc; k++) line[x * imSc + k] = c;
+    }
+    for (int s = 0; s < 2; s++) for (int k = 0; k < imSc; k++) scr[s]->drawRGBBitmap(imX, imY + imRow * imSc + k, line, imW * imSc, 1);
+    imFill = 0; imRow++; done++; infoUntil = millis() + 60000;
+  }
+}
+
+// ---------------- phone commands ----------------
+// T clock  M mood  C colour  L look  S shake  N noise  P pet  V voice  F face
+// X/W/Y chat subtitle  I/K picture  D0 show time  D1 show date
+const int QN = 10;
+char q[QN][21];
+volatile int qHead = 0, qTail = 0;
+volatile bool joined = false, phoneLeft = false;
+bool bleOk = false;
+unsigned long talkStart = 0, lastFace = 0, lastGreet = 0, cdNoise = 0;
+
+void onCmd(BLEDevice, BLECharacteristic ch) {          // callbacks only copy data
+  int nx = (qHead + 1) % QN;
+  if (nx == qTail) return;
+  int n = imin(ch.valueLength(), 20);
+  memcpy(q[qHead], ch.value(), n); q[qHead][n] = 0; qHead = nx;
+}
+void onImg(BLEDevice, BLECharacteristic ch) {
+  const uint8_t *v = ch.value();
+  for (int i = 0; i < ch.valueLength(); i++) { int nx = (rHead + 1) % RING; if (nx == rTail) break; ring[rHead] = v[i]; rHead = nx; }
+}
+void onJoin(BLEDevice) { joined = true; }
+void onLeave(BLEDevice) { phoneLeft = true; }
+
+void handle(const char *c) {
+  unsigned long now = millis();
+  int v = atoi(c + 1);
+  const Mood PICK[7] = {NORMAL, HAPPY, LOVE, SURPRISED, DIZZY, SLEEPY, CONFUSED};
+  switch (c[0]) {
+    case 'T': { unsigned long e = strtoul(c + 1, 0, 10); if (e > 1700000000UL) { RTCTime t((time_t)e); RTC.setTime(t); } break; }
+    case 'M':
+      if (mode != M_EYES && mode != M_PIC) { toEyes(); }
+      interact();
+      for (int m = 0; m < NMOODS; m++) until[m] = 0;
+      if (v > 0 && v < 7) hold(PICK[v], v == 1 ? 5000 : v == 5 ? 6000 : v == 6 ? 4000 : 3000);
+      else { cycleMood = NORMAL; cycleUntil = now + random(4000, 7000); }
+      break;
+    case 'C': if (v >= 0 && v < 5 && v != theme) { setTheme(v); saveAt = now + 3000; if (mode == M_EYES) flashMsg(THEME[v], 1000); } break;
+    case 'L': { const char *k = strchr(c, ','); phoneLX = constrain(v, -10, 10); phoneLY = k ? constrain(atoi(k + 1), -6, 6) : 0;
+                if (now - phoneLookAt > 3000) interact();
+                phoneLookAt = now; break; }
+    case 'S': if (!on(DIZZY)) { interact(); hold(DIZZY, 2500); } break;
+    case 'N': if (!cdNoise || now - cdNoise > 10000) { cdNoise = now; interact(); hold(SURPRISED, 2500); } break;
+    case 'P': if (mode != M_EYES && mode != M_PIC) { toEyes(); }
+              interact(); hold(HAPPY, 3000); break;
+    case 'V':
+      if (v > 0) { if (!on(LISTENING)) { talkStart = now; interact(); } voiceLevel = imin(v, 9); hold(LISTENING, 700); }
+      else if (on(LISTENING)) { until[LISTENING] = 0; voiceLevel = 0; if (now - talkStart > 1500) hold(HAPPY, 1500); }
+      break;
+    case 'F':
+      if (v == 1 && now - lastFace > 20000 && now - lastGreet > 30000) { lastGreet = now; interact(); hold(HAPPY, 2500); }
+      if (v == 1) lastFace = now;
+      if (now - lastInteract > 5000) interact();
+      break;
+    case 'X': say[0] = 0; break;
+    case 'W': strncat(say, c + 1, sizeof(say) - 1 - strlen(say)); break;
+    case 'Y': if (say[0]) { interact(); if (mode != M_EYES) toEyes(); startSubtitle(); } break;
+    case 'I': picStart(c); break;
+    case 'K': rTail = rHead; if (mode == M_PIC) toEyes(); break;
+    case 'D': show(v ? M_DATE : M_TIME, 4000); break;
+  }
+}
+
+void sendStatus() {                    // mood, colour, no temperature (-9999), not muted, minutes
+  RTCTime t; RTC.getTime(t);
+  char s[32];
+  snprintf(s, sizeof(s), "%d,%d,-9999,0,%d", (int)mood, theme, t.getHour() * 60 + t.getMinutes());
+  statCh.writeValue(s);
+}
+
+void setUploadTime() {
+  const char *mons = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  char m[4] = {0}; int d = 1, y = 2026, hh = 12, mm = 0, ss = 0;
+  sscanf(__DATE__, "%3s %d %d", m, &d, &y); sscanf(__TIME__, "%d:%d:%d", &hh, &mm, &ss);
+  const char *p = strstr(mons, m);
+  RTCTime t(d, static_cast<Month>(p ? (p - mons) / 3 : 0), y, hh, mm, ss, DayOfWeek::MONDAY, SaveLight::SAVING_TIME_INACTIVE);
+  RTC.setTime(t);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(RST_PIN, OUTPUT);                            // reset both screens together, once
+  digitalWrite(RST_PIN, HIGH); delay(10); digitalWrite(RST_PIN, LOW); delay(20); digitalWrite(RST_PIN, HIGH); delay(150);
+  pinMode(10, OUTPUT); pinMode(7, OUTPUT); digitalWrite(10, HIGH); digitalWrite(7, HIGH);   // both deselected
+  scr[0]->begin(SPI_HZ); scr[1]->begin(SPI_HZ);
+  PINK = c565(255, 90, 150);
+  int saved = EEPROM.read(0);
+  setTheme(saved < 5 ? saved : 0);
+  clearBoth();
+  text(0, "hel", 110, 3, MAIN); text(1, "lo!", 110, 3, MAIN);
+  randomSeed(micros() ^ analogRead(A0) ^ (analogRead(A1) << 10));
+  RTC.begin();
+  setUploadTime();
+
+  if (BLE.begin()) {
+    BLE.setLocalName("DeskMascot"); BLE.setDeviceName("DeskMascot");
+    BLE.setAdvertisedService(svc);
+    svc.addCharacteristic(cmdCh); svc.addCharacteristic(statCh); svc.addCharacteristic(imgCh);
+    BLE.addService(svc);
+    BLE.setEventHandler(BLEConnected, onJoin); BLE.setEventHandler(BLEDisconnected, onLeave);
+    cmdCh.setEventHandler(BLEWritten, onCmd); imgCh.setEventHandler(BLEWritten, onImg);
+    BLE.advertise();
+    bleOk = true;
+  } else { text(1, "no bluetooth", 150, 1, DIM); delay(2000); }
+  lastInteract = millis();
+  toEyes();
+  WDT.begin(5000);
+}
+
+void loop() {
+  WDT.refresh();
+  unsigned long now = millis();
+  if (bleOk) {
+    BLE.poll();
+    while (qTail != qHead) { char c[21]; memcpy(c, q[qTail], 21); qTail = (qTail + 1) % QN; handle(c); }
+    if (joined) { joined = false; interact(); hold(HAPPY, 3000); flashMsg("PHONE", 1200); }
+    if (phoneLeft) { phoneLeft = false; BLE.advertise(); }
+    static unsigned long st = 0;
+    bool conn = BLE.connected();
+    if (conn && now - st > 1000) { st = now; sendStatus(); }
+    if (saveAt && now > saveAt && !conn) { saveAt = 0; if (EEPROM.read(0) != theme) EEPROM.write(0, theme); }
+  }
+  if (mode == M_PIC) picDrain();
+  else if (mode != M_EYES) { drawInfo(); if (now > infoUntil) toEyes(); }
+  if (mode == M_PIC && now > infoUntil) toEyes();
+
+  static unsigned long nextFrame = 0;
+  if (mode == M_EYES && now >= nextFrame) { nextFrame = now + 50; renderEyes(); }   // up to 20 fps
+}

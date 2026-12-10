@@ -2,7 +2,8 @@
 
 A desk-pet robot face for the Arduino UNO R4 WiFi with a GC9A01 1.28" round screen and the Digital & Analog IO board.
 
-- `DeskMascotBLE.ino` - Bluetooth version, controlled from the phone page
+- `DeskMascotBLE.ino` - Bluetooth version with the green IO board, controlled from the phone page
+- `DeskMascotTwin.ino` - two round screens (one big eye each), no green board; everything comes from the phone. Both screens share SCK D13, MOSI D11, DC D9, RST D8; CS is D10 (left) and D7 (right)
 - `DeskMascotTFT.ino` - standalone Wi-Fi clock version (set your Wi-Fi name and password in the sketch)
 
 Phone remote: open https://tanmay-shivsharan.vercel.app/mascot-remote.html in the Bluefy browser on iPhone (or Chrome on Android) and tap Connect.

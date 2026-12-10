@@ -123,7 +123,7 @@ button:disabled{opacity:.4}
 </style>
 <h2>Mood</h2>
 <div class="grid" id="moods"></div>
-<div class="two"><button id="pet">Pet it</button><button id="mute">Mute</button></div>
+<div class="two"><button id="pet">Pet it</button><button id="mute">Mute</button><button id="dTime">Show time</button><button id="dDate">Show date</button></div>
 <style>
 .pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .pick label{display:flex;align-items:center;justify-content:center;min-height:56px;background:var(--card);border:1px solid var(--line);border-radius:14px;font-weight:600;cursor:pointer}
@@ -204,7 +204,8 @@ function onStatus(e){
   const p=new TextDecoder().decode(e.target.value).split(',').map(Number);
   if(p.length<5)return;
   mood=p[0];theme=p[1];silent=!!p[3];
-  tempTxt=(p[2]/10).toFixed(1)+' C';$('sTemp').textContent=(p[2]/10).toFixed(1)+'°';
+  const noTemp=p[2]<=-9000;                                       // twin-screen version has no sensor
+  tempTxt=noTemp?'':(p[2]/10).toFixed(1)+' C';$('sTemp').textContent=noTemp?'–':(p[2]/10).toFixed(1)+'°';
   const h=Math.floor(p[4]/60),m=p[4]%60;
   timeTxt=`${(h%12)||12}:${String(m).padStart(2,'0')} ${h<12?'AM':'PM'}`;$('sTime').textContent=timeTxt.slice(0,-3);
   $('mute').textContent=silent?'Sound on':'Mute';
@@ -470,6 +471,7 @@ $('themes').innerHTML=THEMES.map(([n,c],i)=>`<button data-t="${i}" aria-label="$
 function markTheme(){document.querySelectorAll('#themes button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.t===theme)))}
 $('themes').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;theme=+b.dataset.t;markTheme();drawFace();send('C'+theme)});
 $('pet').addEventListener('click',()=>send('P'));
+$('dTime').addEventListener('click',()=>send('D0'));$('dDate').addEventListener('click',()=>send('D1'));
 $('mute').addEventListener('click',()=>{silent=!silent;$('mute').textContent=silent?'Sound on':'Mute';send(silent?'Q1':'Q0')});
 $('sync').addEventListener('click',()=>send('T'+localSeconds()));
 $('connect').addEventListener('click',connect);
