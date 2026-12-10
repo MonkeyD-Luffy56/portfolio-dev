@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DeskMascot remote</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a playful remote for a little desk robot
+   IDEA: the phone becomes the mascot's controller, its round screen mirrored at the top
+   PICTURE: the round face, drawn live from what the mascot reports
+   COLOUR+TYPE: black glass, the eye colour as the only accent; Chakra Petch + Inter
+   LAYOUT: one thumb-width column: face, connect, sensors, moods, colours */
+:root{--bg:#09090b;--card:#16161a;--line:#2a2a30;--ink:#f2f2f4;--mute:#9a9aa4;--acc:#ffa51e}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;
+  padding:env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 24px)}
+main{max-width:520px;margin:0 auto;padding:16px}
+h1{font:700 26px/1.1 "Chakra Petch",sans-serif;margin:8px 0 2px;letter-spacing:.5px}
+h2{font:600 13px/1 Inter,sans-serif;color:var(--mute);margin:26px 0 10px}
+.sub{color:var(--mute);font-size:14px;margin:0}
+button{font:600 16px Inter,sans-serif;color:var(--ink);background:var(--card);border:1px solid var(--line);
+  border-radius:14px;min-height:48px;padding:0 14px;cursor:pointer}
+button:active{transform:scale(.97)}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.4}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<style>
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.dot{width:10px;height:10px;border-radius:50%;background:#555;display:inline-block;margin-right:6px}
+.dot.on{background:#46d37a;box-shadow:0 0 10px #46d37a}
+.face{width:min(78vw,300px);aspect-ratio:1;margin:18px auto 10px;border-radius:50%;background:#000;
+  border:6px solid #1d1d22;box-shadow:0 0 50px color-mix(in srgb,var(--acc) 22%,transparent);transition:box-shadow .4s}
+.face svg{width:100%;height:100%;display:block}
+.eyes{transform-origin:120px 115px;animation:blink 5s infinite}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 4px}
+.stat b{display:block;font:700 20px "Chakra Petch",sans-serif}
+.stat span{font-size:13px;color:var(--mute)}
+#connect{width:100%;margin-top:14px;background:var(--acc);color:#111;border:0;font-size:17px}
+#connect.on{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.warn{background:#2a1e0c;border:1px solid #5a3d12;color:#ffd79a;border-radius:14px;padding:12px 14px;font-size:14px;margin-top:14px}
+.warn[hidden]{display:none}
+</style>
+<div class="top">
+  <div><h1>DeskMascot</h1><p class="sub"><span class="dot" id="dot"></span><span id="state">Not connected</span></p></div>
+</div>
+<div class="face"><svg viewBox="0 0 240 240" id="face" aria-label="Mascot face preview"></svg></div>
+<div class="stats">
+  <div class="stat"><b id="sMood">–</b><span>mood</span></div>
+  <div class="stat"><b id="sTemp">–</b><span>room</span></div>
+  <div class="stat"><b id="sTime">–</b><span>its clock</span></div>
+</div>
+<button id="connect">Connect</button>
+<div class="warn" id="noBt" hidden>This browser can't use Bluetooth. On iPhone, open this page in the free <b>Bluefy</b> browser from the App Store.</div>
+
+<style>
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--card);
+  border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px}
+.row p{margin:0;font-weight:600}.row small{display:block;color:var(--mute);font-weight:400;font-size:13px}
+.sw{position:relative;width:54px;height:32px;flex:none;border-radius:16px;background:#33333a;border:0;padding:0;min-height:0}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;transition:left .2s}
+.sw[aria-checked=true]{background:var(--acc)}.sw[aria-checked=true]::after{left:25px}
+.meter{height:6px;border-radius:3px;background:#2a2a30;margin-top:8px;overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--acc)}
+.note{font-size:13px;color:var(--mute);margin:4px 2px 0}
+</style>
+<h2>Phone sensors</h2>
+<div class="row"><p>Tilt to look<small>Eyes follow your phone</small></p><button class="sw" id="tTilt" role="switch" aria-checked="false" aria-label="Tilt to look"></button></div>
+<div class="row"><p>Shake for dizzy<small>Give the phone a good shake</small></p><button class="sw" id="tShake" role="switch" aria-checked="false" aria-label="Shake for dizzy"></button></div>
+<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+  <p>Clap to surprise<small>Uses the mic, nothing is recorded</small></p><button class="sw" id="tMic" role="switch" aria-checked="false" aria-label="Clap to surprise"></button></div>
+  <div class="meter"><i id="lvl"></i></div></div>
+<p class="note" id="sensNote"></p>
+
+<style>
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.grid button{min-height:56px;font-size:15px}
+.sw5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.sw5 button{aspect-ratio:1;border-radius:50%;min-height:0;padding:0;border:3px solid transparent}
+.sw5 button[aria-pressed=true]{border-color:#fff}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+</style>
+<h2>Mood</h2>
+<div class="grid" id="moods"></div>
+<div class="two"><button id="pet">Pet it</button><button id="mute">Mute</button></div>
+<h2>Eye colour</h2>
+<div class="sw5" id="themes"></div>
+<button id="sync" style="width:100%;margin-top:22px">Set its clock to my phone's time</button>
+<p class="note">The clock is also set automatically each time you connect.</p>
+</main>
+
+<script>
+{
+const SVC='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001',CMD='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002',STAT='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003';
+const THEMES=[['Amber','#ffa51e'],['Blue','#3caaff'],['Coral','#ff6e5a'],['Lilac','#c896ff'],['Green','#78f08c']];
+const SCARED=['#aad2ff','#fff096','#a0f0ff','#b4ffd2','#e1beff'];
+const MOODNAME=['Normal','Happy','Love','Sleepy','Hot','Cold','Surprised','Dizzy','Confused','Scared','Hiding','Bored'];
+const BUTTONS=[['Normal',0],['Happy',1],['Love',2],['Surprised',3],['Dizzy',4],['Sleepy',5],['Confused',6]];
+const $=id=>document.getElementById(id);
+let dev=null,cmd=null,busy=Promise.resolve(),pending=0,theme=0,mood=0,silent=false;
+
+// ---------- face preview ----------
+function eye(cx,w,h,dy,col){return `<rect x="${cx-w/2}" y="${115-h/2+dy}" width="${w}" height="${h}" rx="${Math.min(14,h/2)}" fill="${col}"/>`}
+function heart(cx,col){return `<path transform="translate(${cx} 112)" d="M0 22 C-34 0 -24 -26 0 -10 C24 -26 34 0 0 22Z" fill="${col}"/>`}
+function drawFace(){
+  const c=THEMES[theme][1];let s='';
+  const both=(w,h,col=c)=>eye(75,w,h,0,col)+eye(165,w,h,0,col);
+  switch(mood){
+    case 1:s=both(64,22);break;
+    case 2:s=heart(75,'#ff5a96')+heart(165,'#ff5a96');break;
+    case 3:s=both(58,26)+`<text x="150" y="58" fill="${c}" font-size="30" font-family="Chakra Petch">z Z</text>`;break;
+    case 4:s=both(56,30,'#ff5014');break;
+    case 5:s=both(40,44,'#96c8ff');break;
+    case 6:s=both(66,78);break;
+    case 7:{for(const cx of[75,165]){let p='';for(let a=0;a<12.5;a+=.25){const r=2.6*a;p+=`${cx+r*Math.cos(a)},${115+r*Math.sin(a)} `}s+=`<polyline points="${p}" fill="none" stroke="${c}" stroke-width="5" stroke-linecap="round"/>`}break}
+    case 8:s=eye(75,56,64,0,c)+eye(165,56,22,-14,c)+`<text x="155" y="60" fill="${c}" font-size="34" font-family="Chakra Petch">?</text>`;break;
+    case 9:s=both(44,54,SCARED[theme]);break;
+    case 10:s=both(56,4);break;
+    case 11:s=both(60,34,c+'b0');break;
+    default:s=both(56,64);
+  }
+  $('face').innerHTML=`<g class="eyes">${s}</g>`;
+  document.documentElement.style.setProperty('--acc',c);
+  $('sMood').textContent=MOODNAME[mood]||'–';
+}
+
+// ---------- Bluetooth ----------
+function send(str){
+  if(!cmd)return;
+  if(pending>2&&str[0]==='L')return;            // drop tilt updates if the link is busy
+  pending++;
+  const data=new TextEncoder().encode(str);
+  const w=()=>cmd.writeValueWithoutResponse?cmd.writeValueWithoutResponse(data).catch(()=>cmd.writeValue(data)):cmd.writeValue(data);
+  busy=busy.then(()=>cmd&&w()).catch(()=>{}).finally(()=>pending--);
+}
+function localSeconds(){return Math.floor(Date.now()/1000)-new Date().getTimezoneOffset()*60}
+function setConnected(on,msg){
+  $('dot').classList.toggle('on',on);$('state').textContent=msg;
+  $('connect').textContent=on?'Disconnect':'Connect';$('connect').classList.toggle('on',on);
+}
+function onStatus(e){
+  const p=new TextDecoder().decode(e.target.value).split(',').map(Number);
+  if(p.length<5)return;
+  mood=p[0];theme=p[1];silent=!!p[3];
+  $('sTemp').textContent=(p[2]/10).toFixed(1)+'°';
+  const h=Math.floor(p[4]/60),m=p[4]%60;
+  $('sTime').textContent=`${(h%12)||12}:${String(m).padStart(2,'0')}`;
+  $('mute').textContent=silent?'Sound on':'Mute';
+  markTheme();drawFace();
+}
+async function connect(){
+  if(dev&&dev.gatt.connected){dev.gatt.disconnect();return}
+  try{
+    setConnected(false,'Looking for DeskMascot…');
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}],optionalServices:[SVC]});
+    dev.addEventListener('gattserverdisconnected',()=>{cmd=null;setConnected(false,'Disconnected')});
+    const srv=await (await dev.gatt.connect()).getPrimaryService(SVC);
+    cmd=await srv.getCharacteristic(CMD);
+    const st=await srv.getCharacteristic(STAT);
+    st.addEventListener('characteristicvaluechanged',onStatus);
+    await st.startNotifications();
+    setConnected(true,'Connected to '+(dev.name||'DeskMascot'));
+    send('T'+localSeconds());
+  }catch(err){setConnected(false,err.name==='NotFoundError'?'No mascot picked':'Could not connect: '+err.message)}
+}
+
+// ---------- motion ----------
+let tilt=false,shake=false,motionOn=false,b0=null,lastL='',lastLt=0,lastShake=0;
+async function enableMotion(){
+  if(motionOn)return true;
+  try{
+    for(const E of[window.DeviceMotionEvent,window.DeviceOrientationEvent])
+      if(E&&typeof E.requestPermission==='function'&&await E.requestPermission()!=='granted')throw 0;
+    addEventListener('deviceorientation',onOrient);addEventListener('devicemotion',onMotion);
+    return motionOn=true;
+  }catch(e){$('sensNote').textContent='Motion access was refused. Reload the page and allow it.';return false}
+}
+function onOrient(e){
+  if(!tilt||e.gamma==null)return;
+  if(b0===null)b0=e.beta;
+  const x=Math.max(-10,Math.min(10,Math.round(e.gamma/3))),y=Math.max(-6,Math.min(6,Math.round((e.beta-b0)/4)));
+  const msg=`L${x},${y}`,now=performance.now();
+  if((msg!==lastL&&now-lastLt>120)||now-lastLt>1000){lastL=msg;lastLt=now;send(msg)}
+}
+function onMotion(e){
+  if(!shake)return;const a=e.acceleration,ag=e.accelerationIncludingGravity;
+  let g;if(a&&a.x!=null)g=Math.hypot(a.x,a.y,a.z);else if(ag&&ag.x!=null)g=Math.abs(Math.hypot(ag.x,ag.y,ag.z)-9.8);else return;
+  const now=performance.now();
+  if(g>18&&now-lastShake>3000){lastShake=now;send('S');if(navigator.vibrate)navigator.vibrate(60)}
+}
+
+// ---------- mic ----------
+let mic=null,raf=0,lastClap=0,avg=0;
+async function micOn(){
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const ctx=new (window.AudioContext||window.webkitAudioContext)();
+    const an=ctx.createAnalyser();an.fftSize=1024;ctx.createMediaStreamSource(stream).connect(an);
+    const buf=new Float32Array(an.fftSize);mic={stream,ctx};
+    const loop=()=>{an.getFloatTimeDomainData(buf);let s=0;for(const v of buf)s+=v*v;
+      const rms=Math.sqrt(s/buf.length),now=performance.now();
+      $('lvl').style.width=Math.min(100,rms*400)+'%';
+      if(rms>0.25&&rms>avg*4&&now-lastClap>2000){lastClap=now;send('N')}
+      avg=avg*0.95+rms*0.05;raf=requestAnimationFrame(loop)};
+    loop();return true;
+  }catch(e){$('sensNote').textContent='The mic is not available here. In Bluefy, allow microphone access in iPhone Settings › Bluefy.';return false}
+}
+function micOff(){if(!mic)return;cancelAnimationFrame(raf);mic.stream.getTracks().forEach(t=>t.stop());mic.ctx.close();mic=null;$('lvl').style.width='0'}
+
+function toggle(id,fn){$(id).addEventListener('click',async()=>{
+  const el=$(id),on=el.getAttribute('aria-checked')!=='true';
+  if(await fn(on))el.setAttribute('aria-checked',String(on));})}
+toggle('tTilt',async on=>{if(on&&!await enableMotion())return false;tilt=on;b0=null;$('sensNote').textContent=on?'Hold the phone how you like, that position is the middle.':'';return true});
+toggle('tShake',async on=>{if(on&&!await enableMotion())return false;shake=on;return true});
+toggle('tMic',async on=>{if(on)return micOn();micOff();return true});
+
+// ---------- buttons ----------
+$('moods').innerHTML=BUTTONS.map(([n,v])=>`<button data-m="${v}">${n}</button>`).join('');
+$('moods').addEventListener('click',e=>{const b=e.target.closest('button');if(b)send('M'+b.dataset.m)});
+$('themes').innerHTML=THEMES.map(([n,c],i)=>`<button data-t="${i}" aria-label="${n}" aria-pressed="false" style="background:${c}"></button>`).join('');
+function markTheme(){document.querySelectorAll('#themes button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.t===theme)))}
+$('themes').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;theme=+b.dataset.t;markTheme();drawFace();send('C'+theme)});
+$('pet').addEventListener('click',()=>send('P'));
+$('mute').addEventListener('click',()=>{silent=!silent;$('mute').textContent=silent?'Sound on':'Mute';send(silent?'Q1':'Q0')});
+$('sync').addEventListener('click',()=>send('T'+localSeconds()));
+$('connect').addEventListener('click',connect);
+
+if(!navigator.bluetooth){$('noBt').hidden=false;$('connect').disabled=true}
+markTheme();drawFace();
+}
+</script>
+</body>
+</html>
