@@ -96,7 +96,7 @@ const int POT = A0, LDR = A1, LM35 = A2;
 #define TFT_RST 8
 
 enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED, LISTENING };
-enum Mode { M_EYES, M_TIME, M_DATE, M_TEMP, M_MSG, M_BINARY, M_SET };
+enum Mode { M_EYES, M_TIME, M_DATE, M_TEMP, M_MSG, M_BINARY, M_SET, M_SAY };
 
 Adafruit_GC9A01A tft(TFT_CS, TFT_DC, TFT_RST);
 // Bluetooth: one service, a command characteristic (phone -> mascot)
@@ -538,6 +538,7 @@ bool needDraw = true;
 int lastShown = -1;
 int setField = 0;
 char msgText[16] = "";
+char sayText[84] = "";        // chatbot reply, sent from the phone in pieces
 const char *MONTHS[12] = {"JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"};
 
 void centerText(const char *s, int y, int size, uint16_t c) {
@@ -599,6 +600,29 @@ void drawTempScreen() {
   tft.setTextSize(4); tft.setCursor(x + w + 16, 104); tft.print("C");
 }
 
+// chatbot reply: word-wrapped, centred lines on the round screen
+void drawSayScreen() {
+  if (!needDraw) return;
+  needDraw = false;
+  const int MAXC = 14, MAXL = 5;
+  char lines[MAXL][MAXC + 1];
+  int n = 0, len = strlen(sayText), i = 0;
+  while (i < len && n < MAXL) {
+    while (i < len && sayText[i] == ' ') i++;
+    int end = imin(i + MAXC, len);
+    if (end < len) {                                  // break at the last space that fits
+      int sp = end;
+      while (sp > i && sayText[sp] != ' ') sp--;
+      if (sp > i) end = sp;
+    }
+    int k = imin(end - i, MAXC);
+    memcpy(lines[n], sayText + i, k); lines[n][k] = 0;
+    n++; i = end;
+  }
+  int y = 120 - n * 12;
+  for (int l = 0; l < n; l++) centerText(lines[l], y + l * 24, 2, MAIN);
+}
+
 void drawMsgScreen() {
   if (!needDraw) return;
   needDraw = false;
@@ -653,7 +677,21 @@ void adjustTime(int delta) {
 //    P           pet (like SW4)             Q1 / Q0  mute / sound on
 //    V<0-9>      your voice level while you talk (0 = you stopped)
 //    F1 / F0     camera sees a face / lost it   (position comes as L)
+//    X  clear chat text,  W<text> add up to 19 chars,  Y  show it on the screen
 // =============================================================
+// every write from the phone goes into a small queue (fast writes would overwrite each other)
+const int QN = 12;
+char cmdQ[QN][21];
+volatile int qHead = 0, qTail = 0;
+void onCmdWritten(BLEDevice d, BLECharacteristic ch) {
+  int next = (qHead + 1) % QN;
+  if (next == qTail) return;                       // queue full: drop
+  int n = imin(ch.valueLength(), 20);
+  memcpy(cmdQ[qHead], ch.value(), n);
+  cmdQ[qHead][n] = 0;
+  qHead = next;
+}
+
 void onPhoneConnect(BLEDevice d)    { phoneJustConnected = true; }
 void onPhoneDisconnect(BLEDevice d) { phoneJustLeft = true; }
 
@@ -667,7 +705,7 @@ void handleCmd(const char *c) {
       break;
     }
     case 'M':
-      if (mode != M_EYES && mode != M_SET) enterEyes();
+      if (mode != M_EYES && mode != M_SET && mode != M_SAY) enterEyes();
       interact();
       loveUntil = surpriseUntil = dizzyUntil = peekUntil = happyUntil = yawnUntil = 0;
       if (v == 0) settleToNormal();
@@ -695,7 +733,7 @@ void handleCmd(const char *c) {
     case 'S': if (now > dizzyUntil) { interact(); dizzyUntil = now + random(2000, 3000); boing(); } break;
     case 'N': if (ready(lastNoise)) { interact(); surpriseUntil = now + random(2000, 3000); beep(2000, 30); beep(2600, 50); } break;
     case 'P':
-      if (mode != M_EYES && mode != M_SET) enterEyes();
+      if (mode != M_EYES && mode != M_SET && mode != M_SAY) enterEyes();
       interact(); happyUntil = now + 3000; chirp();
       break;
     case 'V':
@@ -714,6 +752,15 @@ void handleCmd(const char *c) {
       }
       if (v == 1) lastFaceSeen = now;
       if (now - lastInteract > 5000) interact();             // someone is here: not bored
+      break;
+    case 'X': sayText[0] = 0; break;
+    case 'W': strncat(sayText, c + 1, sizeof(sayText) - 1 - strlen(sayText)); break;
+    case 'Y':
+      if (sayText[0] && mode != M_SET) {
+        interact();
+        showInfo(M_SAY, 2500 + 70UL * strlen(sayText));
+        beep(1500, 30);
+      }
       break;
     case 'Q': silentMode = (v == 1); noTone(BUZZER); if (!silentMode) beep(1500, 60); break;
   }
@@ -766,6 +813,7 @@ void setup() {
     BLE.addService(mascotSvc);
     BLE.setEventHandler(BLEConnected, onPhoneConnect);
     BLE.setEventHandler(BLEDisconnected, onPhoneDisconnect);
+    cmdChar.setEventHandler(BLEWritten, onCmdWritten);
     BLE.advertise();
     bleOk = true;
     Serial.println("Bluetooth ready: DeskMascot");
@@ -806,11 +854,10 @@ void loop() {
   saveThemeIfIdle(bleOk && BLE.connected());
   if (bleOk) {
     BLE.poll();
-    if (cmdChar.written()) {
+    while (qTail != qHead) {                       // run queued phone commands in order
       char buf[21];
-      int n = imin(cmdChar.valueLength(), 20);
-      memcpy(buf, cmdChar.value(), n);
-      buf[n] = 0;
+      memcpy(buf, cmdQ[qTail], 21);
+      qTail = (qTail + 1) % QN;
       handleCmd(buf);
     }
     if (phoneJustConnected) {
@@ -876,7 +923,7 @@ void loop() {
   }
 
   // info screens time out back to the eyes (binary clock stays until SW1)
-  if ((mode == M_TIME || mode == M_DATE || mode == M_TEMP || mode == M_MSG) && now > infoUntil) enterEyes();
+  if ((mode == M_TIME || mode == M_DATE || mode == M_TEMP || mode == M_MSG || mode == M_SAY) && now > infoUntil) enterEyes();
 
   // ---------- draw ----------
   switch (mode) {
@@ -884,6 +931,7 @@ void loop() {
     case M_DATE:   drawDateScreen();   break;
     case M_TEMP:   drawTempScreen();   break;
     case M_MSG:    drawMsgScreen();    break;
+    case M_SAY:    drawSayScreen();    break;
     case M_BINARY: drawBinaryScreen(); break;
     case M_EYES:
       if ((long)(micros() - nextFrame) >= 0) {                 // 24 fps

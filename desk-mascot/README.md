@@ -8,3 +8,14 @@ A desk-pet robot face for the Arduino UNO R4 WiFi with a GC9A01 1.28" round scre
 Phone remote: open https://tanmay-shivsharan.vercel.app/mascot-remote.html in the Bluefy browser on iPhone (or Chrome on Android) and tap Connect.
 
 Libraries: Adafruit GC9A01A, Adafruit GFX, ArduinoBLE.
+
+## Chatbot
+
+The phone page has a chat box. Replies come from Gemini through `api/chat.js` (a Vercel function), show on the round screen and set the mascot's mood.
+
+Setup, once: in Vercel → this project → Settings → Environment Variables add
+
+- `GEMINI_API_KEY` – free key from https://aistudio.google.com/apikey
+- `MASCOT_PASS` – any passcode; the phone page asks for it once
+
+then redeploy. The key stays on the server and never reaches the phone.

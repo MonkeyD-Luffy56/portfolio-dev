@@ -61,6 +61,29 @@ button:disabled{opacity:.4}
 <div class="warn" id="noBt" hidden>This browser can't use Bluetooth. On iPhone, open this page in the free <b>Bluefy</b> browser from the App Store.</div>
 
 <style>
+.chat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px;margin-top:4px}
+.log{max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px}
+.log p{margin:0;padding:9px 12px;border-radius:14px;max-width:85%;font-size:15px;line-height:1.4;overflow-wrap:anywhere}
+.log .me{align-self:flex-end;background:var(--acc);color:#111}
+.log .bot{align-self:flex-start;background:#24242a}
+.log .err{align-self:center;background:transparent;color:#ff9a8a;font-size:13px}
+.log .hint{align-self:center;background:transparent;color:var(--mute);font-size:13px;text-align:center}
+.ask{display:flex;gap:8px;margin-top:8px}
+.ask input{flex:1;font:16px Inter,sans-serif;color:var(--ink);background:#0f0f12;border:1px solid var(--line);border-radius:12px;padding:0 12px;min-height:48px}
+.ask input:focus{outline:2px solid var(--acc);outline-offset:1px}
+.ask button{background:var(--acc);color:#111;border:0}
+.opts{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px;font-size:14px;color:var(--mute)}
+.ask[hidden]{display:none}
+</style>
+<h2>Chat with it</h2>
+<div class="chat">
+  <div class="log" id="log"><p class="hint">Say hi. Replies show on its screen and set its mood.</p></div>
+  <form class="ask" id="passForm" hidden><input id="passIn" type="password" placeholder="Passcode (MASCOT_PASS)" autocomplete="off"><button>Save</button></form>
+  <form class="ask" id="askForm"><input id="askIn" placeholder="Talk to DeskMascot…" autocomplete="off" maxlength="300"><button id="askBtn">Send</button></form>
+  <div class="opts"><span>Read replies out loud</span><button class="sw" id="tSpeak" role="switch" aria-checked="true" aria-label="Read replies out loud"></button></div>
+</div>
+
+<style>
 .row{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--card);
   border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px}
 .row p{margin:0;font-weight:600}.row small{display:block;color:var(--mute);font-weight:400;font-size:13px}
@@ -113,7 +136,7 @@ const SCARED=['#aad2ff','#fff096','#a0f0ff','#b4ffd2','#e1beff'];
 const MOODNAME=['Normal','Happy','Love','Sleepy','Hot','Cold','Surprised','Dizzy','Confused','Scared','Hiding','Bored','Listening'];
 const BUTTONS=[['Normal',0],['Happy',1],['Love',2],['Surprised',3],['Dizzy',4],['Sleepy',5],['Confused',6]];
 const $=id=>document.getElementById(id);
-let dev=null,cmd=null,busy=Promise.resolve(),pending=0,theme=0,mood=0,silent=false;
+let dev=null,cmd=null,busy=Promise.resolve(),pending=0,theme=0,mood=0,silent=false,tempTxt='',timeTxt='';
 
 // ---------- face preview ----------
 function eye(cx,w,h,dy,col){return `<rect x="${cx-w/2}" y="${115-h/2+dy}" width="${w}" height="${h}" rx="${Math.min(14,h/2)}" fill="${col}"/>`}
@@ -159,9 +182,9 @@ function onStatus(e){
   const p=new TextDecoder().decode(e.target.value).split(',').map(Number);
   if(p.length<5)return;
   mood=p[0];theme=p[1];silent=!!p[3];
-  $('sTemp').textContent=(p[2]/10).toFixed(1)+'°';
+  tempTxt=(p[2]/10).toFixed(1)+' C';$('sTemp').textContent=(p[2]/10).toFixed(1)+'°';
   const h=Math.floor(p[4]/60),m=p[4]%60;
-  $('sTime').textContent=`${(h%12)||12}:${String(m).padStart(2,'0')}`;
+  timeTxt=`${(h%12)||12}:${String(m).padStart(2,'0')} ${h<12?'AM':'PM'}`;$('sTime').textContent=timeTxt.slice(0,-3);
   $('mute').textContent=silent?'Sound on':'Mute';
   markTheme();drawFace();
 }
@@ -298,6 +321,43 @@ toggle('tShake',async on=>{if(on&&!await enableMotion())return false;shake=on;re
 toggle('tMic',async on=>{if(on&&!await micStart())return false;clapOn=on;micStopIfUnused();return true});
 toggle('tTalk',async on=>{if(on&&!await micStart())return false;talkOn=on;if(!on&&speaking){speaking=false;send('V0')}micStopIfUnused();return true});
 toggle('tCam',async on=>{if(on)return camStart();camStop();return true});
+
+// ---------- chatbot ----------
+const MOODCMD={normal:0,happy:1,love:2,surprised:3,dizzy:4,sleepy:5,confused:6};
+let pass='',hist=[],speakOn=true;
+try{pass=localStorage.getItem('mascotPass')||''}catch(e){}
+function bubble(cls,text){const p=document.createElement('p');p.className=cls;p.textContent=text;$('log').appendChild(p);$('log').scrollTop=1e6;return p}
+function askPass(){$('passForm').hidden=false;$('passIn').focus()}
+function toScreen(t){                                            // the round screen only has plain ASCII
+  t=t.replace(/[\u2018\u2019]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/[\u2013\u2014]/g,'-').replace(/[^\x20-\x7e]/g,'').trim();
+  if(t.length>70)t=t.slice(0,67).trimEnd()+'...';
+  send('X');for(let i=0;i<t.length;i+=19)send('W'+t.slice(i,i+19));send('Y');
+}
+function say(t){
+  if(!speakOn||!window.speechSynthesis)return;
+  try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.pitch=1.6;u.rate=1.05;speechSynthesis.speak(u)}catch(e){}
+}
+async function ask(text){
+  if(!pass){askPass();bubble('err','Enter your passcode first.');return}
+  bubble('me',text);$('askIn').value='';$('askBtn').disabled=true;
+  const wait=bubble('hint','thinking…');send('M6');
+  try{
+    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({pass,message:text,history:hist,context:{time:timeTxt||new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}),temp:tempTxt,mood:MOODNAME[mood]}})});
+    let d={};try{d=await r.json()}catch(e){}
+    wait.remove();
+    if(r.status===401){pass='';try{localStorage.removeItem('mascotPass')}catch(e){}askPass();bubble('err','Wrong passcode, try again.');send('M0');return}
+    if(!r.ok){bubble('err',d.error||'The chat server did not answer. Is it set up on Vercel?');send('M0');return}
+    hist.push({role:'user',text},{role:'model',text:`[${d.mood}] ${d.text}`});hist=hist.slice(-10);
+    bubble('bot',d.text);toScreen(d.text);send('M'+(MOODCMD[d.mood]??0));say(d.text);
+  }catch(e){wait.remove();bubble('err','No internet connection.');send('M0')}
+  finally{$('askBtn').disabled=false}
+}
+$('askForm').addEventListener('submit',e=>{e.preventDefault();const t=$('askIn').value.trim();if(t)ask(t)});
+$('passForm').addEventListener('submit',e=>{e.preventDefault();pass=$('passIn').value.trim();if(!pass)return;
+  try{localStorage.setItem('mascotPass',pass)}catch(e){}$('passForm').hidden=true;$('passIn').value='';bubble('hint','Passcode saved.')});
+$('tSpeak').addEventListener('click',()=>{speakOn=!speakOn;$('tSpeak').setAttribute('aria-checked',String(speakOn));if(!speakOn&&window.speechSynthesis)speechSynthesis.cancel()});
+if(!pass)$('passForm').hidden=false;
 
 // ---------- buttons ----------
 $('moods').innerHTML=BUTTONS.map(([n,v])=>`<button data-m="${v}">${n}</button>`).join('');
