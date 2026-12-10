@@ -27,6 +27,8 @@
 #include <EEPROM.h>
 
 const uint32_t SPI_HZ = 16000000;    // lower to 8000000 if the picture looks broken
+const int ROT_L = 1, ROT_R = 1;      // screen rotation: 0 normal, 1 = 90, 2 = 180, 3 = 270 degrees
+                                      // (sideways the other way? use 3)
 const unsigned long BORED_AFTER = 300000;
 
 // mood numbers must match the phone page (HOT and COLD are unused)
@@ -387,6 +389,7 @@ void setup() {
   digitalWrite(RST_PIN, HIGH); delay(10); digitalWrite(RST_PIN, LOW); delay(20); digitalWrite(RST_PIN, HIGH); delay(150);
   pinMode(10, OUTPUT); pinMode(7, OUTPUT); digitalWrite(10, HIGH); digitalWrite(7, HIGH);   // both deselected
   scr[0]->begin(SPI_HZ); scr[1]->begin(SPI_HZ);
+  scr[0]->setRotation(ROT_L); scr[1]->setRotation(ROT_R);
   PINK = c565(255, 90, 150);
   int saved = EEPROM.read(0);
   setTheme(saved < 5 ? saved : 0);
