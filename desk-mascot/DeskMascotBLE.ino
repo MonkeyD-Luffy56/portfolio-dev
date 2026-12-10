@@ -96,7 +96,7 @@ const int POT = A0, LDR = A1, LM35 = A2;
 #define TFT_RST 8
 
 enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED, LISTENING };
-enum Mode { M_EYES, M_TIME, M_DATE, M_TEMP, M_MSG, M_BINARY, M_SET, M_SAY };
+enum Mode { M_EYES, M_TIME, M_DATE, M_TEMP, M_MSG, M_BINARY, M_SET, M_SAY, M_IMG };
 
 Adafruit_GC9A01A tft(TFT_CS, TFT_DC, TFT_RST);
 // Bluetooth: one service, a command characteristic (phone -> mascot)
@@ -104,6 +104,7 @@ Adafruit_GC9A01A tft(TFT_CS, TFT_DC, TFT_RST);
 BLEService        mascotSvc("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001");
 BLECharacteristic cmdChar  ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002", BLEWrite | BLEWriteWithoutResponse, 20);
 BLECharacteristic statChar ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003", BLERead | BLENotify, 32);
+BLECharacteristic imgChar  ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0004", BLEWrite | BLEWriteWithoutResponse, 200);  // picture bytes
 bool bleOk = false;
 volatile bool phoneJustConnected = false, phoneJustLeft = false;
 
@@ -677,13 +678,68 @@ void adjustTime(int delta) {
 //    P           pet (like SW4)             Q1 / Q0  mute / sound on
 //    V<0-9>      your voice level while you talk (0 = you stopped)
 //    F1 / F0     camera sees a face / lost it   (position comes as L)
+//    I... / K    show a picture from the phone / close it (see onCmdWritten)
 //    X  clear chat text,  W<text> add up to 19 chars,  Y  show it on the screen
 // =============================================================
 // every write from the phone goes into a small queue (fast writes would overwrite each other)
 const int QN = 12;
 char cmdQ[QN][21];
 volatile int qHead = 0, qTail = 0;
+// ---------- pictures + video frames from the phone ----------
+//   I<w>,<h>,<fmt>,<scale>,<clear>   start a picture  (fmt 0 = 16-bit colour, 1 = 8-bit colour)
+//   then the pixel bytes arrive on imgChar, row by row; each row is drawn as soon as it is complete
+//   K   close the picture and go back to the eyes
+int imgW = 0, imgH = 0, imgFmt = 0, imgScale = 2, imgX0 = 0, imgY0 = 0, imgRow = 0, rowFill = 0;
+uint8_t rowSrc[240];
+uint16_t line565[240];
+
+void imgHeader(const char *c) {
+  int w = 0, h = 0, f = 0, sc = 2, clr = 1;
+  sscanf(c + 1, "%d,%d,%d,%d,%d", &w, &h, &f, &sc, &clr);
+  if (w < 1 || h < 1 || sc < 1 || w * sc > 240 || h * sc > 240 || w * (f ? 1 : 2) > 240) return;
+  imgW = w; imgH = h; imgFmt = f; imgScale = sc;
+  imgX0 = (240 - w * sc) / 2; imgY0 = (240 - h * sc) / 2;
+  imgRow = 0; rowFill = 0;
+  if (mode != M_IMG || clr) { tft.fillScreen(BLACK); lastAcc = -1; }
+  mode = M_IMG;
+  infoUntil = millis() + 60000;                   // stays up to 60 s after the last picture
+  lastInteract = millis();
+}
+
+void drawImgRow() {
+  int bpp = imgFmt ? 1 : 2;
+  for (int x = 0; x < imgW; x++) {
+    uint16_t c;
+    if (bpp == 2) c = ((uint16_t)rowSrc[x * 2] << 8) | rowSrc[x * 2 + 1];
+    else {
+      uint8_t v = rowSrc[x];
+      c = ((((v >> 5) & 7) * 31 / 7) << 11) | ((((v >> 2) & 7) * 63 / 7) << 5) | ((v & 3) * 31 / 3);
+    }
+    for (int k = 0; k < imgScale; k++) line565[x * imgScale + k] = c;
+  }
+  for (int k = 0; k < imgScale; k++)
+    tft.drawRGBBitmap(imgX0, imgY0 + imgRow * imgScale + k, line565, imgW * imgScale, 1);
+}
+
+void onImgWritten(BLEDevice d, BLECharacteristic ch) {
+  if (mode != M_IMG || imgRow >= imgH) return;
+  const uint8_t *v = ch.value();
+  int n = ch.valueLength(), rowBytes = imgW * (imgFmt ? 1 : 2);
+  for (int i = 0; i < n && imgRow < imgH; i++) {
+    rowSrc[rowFill++] = v[i];
+    if (rowFill == rowBytes) { drawImgRow(); rowFill = 0; imgRow++; }
+  }
+  infoUntil = millis() + 60000;
+}
+
 void onCmdWritten(BLEDevice d, BLECharacteristic ch) {
+  // picture start / stop must happen right away, before the picture bytes arrive
+  if (ch.valueLength() > 0 && (ch.value()[0] == 'I' || ch.value()[0] == 'K')) {
+    char b[21]; int n = imin(ch.valueLength(), 20); memcpy(b, ch.value(), n); b[n] = 0;
+    if (b[0] == 'I') imgHeader(b);
+    else if (mode == M_IMG) enterEyes();
+    return;
+  }
   int next = (qHead + 1) % QN;
   if (next == qTail) return;                       // queue full: drop
   int n = imin(ch.valueLength(), 20);
@@ -810,10 +866,12 @@ void setup() {
     BLE.setAdvertisedService(mascotSvc);
     mascotSvc.addCharacteristic(cmdChar);
     mascotSvc.addCharacteristic(statChar);
+    mascotSvc.addCharacteristic(imgChar);
     BLE.addService(mascotSvc);
     BLE.setEventHandler(BLEConnected, onPhoneConnect);
     BLE.setEventHandler(BLEDisconnected, onPhoneDisconnect);
     cmdChar.setEventHandler(BLEWritten, onCmdWritten);
+    imgChar.setEventHandler(BLEWritten, onImgWritten);
     BLE.advertise();
     bleOk = true;
     Serial.println("Bluetooth ready: DeskMascot");
@@ -923,7 +981,7 @@ void loop() {
   }
 
   // info screens time out back to the eyes (binary clock stays until SW1)
-  if ((mode == M_TIME || mode == M_DATE || mode == M_TEMP || mode == M_MSG || mode == M_SAY) && now > infoUntil) enterEyes();
+  if ((mode == M_TIME || mode == M_DATE || mode == M_TEMP || mode == M_MSG || mode == M_SAY || mode == M_IMG) && now > infoUntil) enterEyes();
 
   // ---------- draw ----------
   switch (mode) {

@@ -122,6 +122,24 @@ button:disabled{opacity:.4}
 <h2>Mood</h2>
 <div class="grid" id="moods"></div>
 <div class="two"><button id="pet">Pet it</button><button id="mute">Mute</button></div>
+<style>
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.pick label{display:flex;align-items:center;justify-content:center;min-height:56px;background:var(--card);border:1px solid var(--line);border-radius:14px;font-weight:600;cursor:pointer}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.prev{display:flex;gap:14px;align-items:center;margin-top:10px}
+.prev canvas{width:96px;height:96px;border-radius:50%;background:#000;image-rendering:pixelated;flex:none}
+.bar{height:8px;border-radius:4px;background:#2a2a30;overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;width:0;background:var(--acc)}
+</style>
+<h2>Show a photo or video</h2>
+<div class="pick">
+  <label>Photo<input type="file" id="pPhoto" accept="image/*"></label>
+  <label>Short video<input type="file" id="pVideo" accept="video/*"></label>
+</div>
+<div class="prev"><canvas id="pv" width="120" height="120"></canvas>
+  <div style="flex:1"><p class="note" id="mediaNote" style="margin:0">Photos take about 5–10 s to appear. Videos play as a slow, chunky slideshow.</p>
+  <div class="bar"><i id="mbar"></i></div>
+  <button id="mStop" style="margin-top:8px;width:100%">Back to eyes</button></div></div>
+
 <h2>Eye colour</h2>
 <div class="sw5" id="themes"></div>
 <button id="sync" style="width:100%;margin-top:22px">Set its clock to my phone's time</button>
@@ -130,13 +148,13 @@ button:disabled{opacity:.4}
 
 <script>
 {
-const SVC='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001',CMD='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002',STAT='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003';
+const SVC='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001',CMD='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002',STAT='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003',IMG='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0004';
 const THEMES=[['Amber','#ffa51e'],['Blue','#3caaff'],['Coral','#ff6e5a'],['Lilac','#c896ff'],['Green','#78f08c']];
 const SCARED=['#aad2ff','#fff096','#a0f0ff','#b4ffd2','#e1beff'];
 const MOODNAME=['Normal','Happy','Love','Sleepy','Hot','Cold','Surprised','Dizzy','Confused','Scared','Hiding','Bored','Listening'];
 const BUTTONS=[['Normal',0],['Happy',1],['Love',2],['Surprised',3],['Dizzy',4],['Sleepy',5],['Confused',6]];
 const $=id=>document.getElementById(id);
-let dev=null,cmd=null,busy=Promise.resolve(),pending=0,theme=0,mood=0,silent=false,tempTxt='',timeTxt='';
+let dev=null,cmd=null,img=null,busy=Promise.resolve(),pending=0,theme=0,mood=0,silent=false,tempTxt='',timeTxt='';
 
 // ---------- face preview ----------
 function eye(cx,w,h,dy,col){return `<rect x="${cx-w/2}" y="${115-h/2+dy}" width="${w}" height="${h}" rx="${Math.min(14,h/2)}" fill="${col}"/>`}
@@ -165,6 +183,7 @@ function drawFace(){
 }
 
 // ---------- Bluetooth ----------
+function q(fn){const p=busy.then(fn);busy=p.catch(()=>{});return p}   // one Bluetooth operation at a time
 function send(str){
   if(!cmd)return;
   if(pending>2&&str[0]==='L')return;            // drop tilt updates if the link is busy
@@ -193,9 +212,10 @@ async function connect(){
   try{
     setConnected(false,'Looking for DeskMascot…');
     dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}],optionalServices:[SVC]});
-    dev.addEventListener('gattserverdisconnected',()=>{cmd=null;setConnected(false,'Disconnected')});
+    dev.addEventListener('gattserverdisconnected',()=>{cmd=null;img=null;mediaRun++;setConnected(false,'Disconnected')});
     const srv=await (await dev.gatt.connect()).getPrimaryService(SVC);
     cmd=await srv.getCharacteristic(CMD);
+    try{img=await srv.getCharacteristic(IMG)}catch(e){img=null}
     const st=await srv.getCharacteristic(STAT);
     st.addEventListener('characteristicvaluechanged',onStatus);
     await st.startNotifications();
@@ -358,6 +378,76 @@ $('passForm').addEventListener('submit',e=>{e.preventDefault();pass=$('passIn').
   try{localStorage.setItem('mascotPass',pass)}catch(e){}$('passForm').hidden=true;$('passIn').value='';bubble('hint','Passcode saved.')});
 $('tSpeak').addEventListener('click',()=>{speakOn=!speakOn;$('tSpeak').setAttribute('aria-checked',String(speakOn));if(!speakOn&&window.speechSynthesis)speechSynthesis.cancel()});
 if(!pass)$('passForm').hidden=false;
+
+// ---------- photos and videos ----------
+// photo: 120x120 16-bit colour, shown 2x;  video frame: 80x80 8-bit colour (dithered), shown 3x
+let mediaRun=0,chunk=180;
+const pv=$('pv'),pg=pv.getContext('2d',{willReadFrequently:true});
+function cover(src,sw,sh,n){                                      // centre-crop into an n x n square
+  pv.width=pv.height=n;const k=Math.max(n/sw,n/sh);
+  pg.fillStyle='#000';pg.fillRect(0,0,n,n);pg.drawImage(src,(n-sw*k)/2,(n-sh*k)/2,sw*k,sh*k);
+  return pg.getImageData(0,0,n,n);
+}
+function to565(d){const o=new Uint8Array(d.width*d.height*2),p=d.data;
+  for(let i=0,j=0;i<p.length;i+=4,j+=2){const c=((p[i]&248)<<8)|((p[i+1]&252)<<3)|(p[i+2]>>3);o[j]=c>>8;o[j+1]=c&255}return o}
+function to332(d){                                                // Floyd-Steinberg dither to 3-3-2 bits
+  const w=d.width,h=d.height,f=Float32Array.from(d.data),o=new Uint8Array(w*h),L=[7,7,3];
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4;let q=[];
+    for(let c=0;c<3;c++){const v=Math.max(0,Math.min(255,f[i+c])),lv=Math.round(v/255*L[c]);q.push(lv);
+      const e=v-lv*255/L[c];
+      if(x+1<w)f[i+4+c]+=e*7/16;if(y+1<h){if(x>0)f[i+(w-1)*4+c]+=e*3/16;f[i+w*4+c]+=e*5/16;if(x+1<w)f[i+(w+1)*4+c]+=e/16}}
+    o[y*w+x]=(q[0]<<5)|(q[1]<<2)|q[2];
+    d.data[i]=q[0]*255/7;d.data[i+1]=q[1]*255/7;d.data[i+2]=q[2]*85}
+  pg.putImageData(d,0,0);return o}
+function writeImg(part,sync){
+  return q(()=>sync||!img.writeValueWithoutResponse?img.writeValue(part):img.writeValueWithoutResponse(part));
+}
+async function sendPicture(bytes,w,h,fmt,scale,clear,run){
+  await q(()=>cmd.writeValue(new TextEncoder().encode(`I${w},${h},${fmt},${scale},${clear?1:0}`)));
+  for(let i=0,n=0;i<bytes.length;n++){
+    if(run!==mediaRun)return false;
+    const part=bytes.slice(i,i+chunk);
+    try{await writeImg(part,n%6===5||i+chunk>=bytes.length)}
+    catch(e){if(chunk>20){chunk=20;continue}throw e}                // link only takes small pieces
+    i+=part.length;$('mbar').style.width=(i/bytes.length*100)+'%';
+  }
+  return true;
+}
+function needLink(){if(!cmd||!img){$('mediaNote').textContent='Connect to the mascot first (and upload the newest sketch).';return false}return true}
+$('pPhoto').addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f||!needLink())return;
+  const run=++mediaRun,url=URL.createObjectURL(f),im=new Image();
+  im.onload=async()=>{
+    URL.revokeObjectURL(url);const d=cover(im,im.naturalWidth,im.naturalHeight,120);
+    $('mediaNote').textContent='Sending photo…';const t0=performance.now();
+    try{if(await sendPicture(to565(d),120,120,0,2,true,run))$('mediaNote').textContent=`Shown in ${((performance.now()-t0)/1000).toFixed(1)} s. It stays for a minute.`}
+    catch(err){$('mediaNote').textContent='Sending failed: '+err.message}
+  };
+  im.onerror=()=>{$('mediaNote').textContent='That photo format could not be opened.'};im.src=url;
+});
+$('pVideo').addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f||!needLink())return;
+  const run=++mediaRun,v=document.createElement('video');
+  v.muted=true;v.playsInline=true;v.preload='auto';v.src=URL.createObjectURL(f);
+  try{await new Promise((ok,bad)=>{v.onloadeddata=ok;v.onerror=bad})}catch(err){$('mediaNote').textContent='That video could not be opened.';return}
+  const len=Math.min(v.duration||0,10),step=0.25,frames=[];
+  $('mediaNote').textContent='Preparing frames…';
+  for(let t=0;t<len;t+=step){                                     // grab a frame every 0.25 s (first 10 s)
+    if(run!==mediaRun)return;
+    v.currentTime=t;await new Promise(r=>{v.onseeked=r;setTimeout(r,1500)});
+    frames.push(to332(cover(v,v.videoWidth,v.videoHeight,80)));$('mbar').style.width=(t/len*100)+'%';
+  }
+  URL.revokeObjectURL(v.src);
+  if(!frames.length){$('mediaNote').textContent='No frames found in that video.';return}
+  let first=true,shown=0;const t0=performance.now();
+  try{
+    while(run===mediaRun){                                         // loops until you tap Back to eyes
+      for(const fr of frames){if(!await sendPicture(fr,80,80,1,3,first,run))return;first=false;shown++;
+        $('mediaNote').textContent=`Playing: ${(shown/((performance.now()-t0)/1000)).toFixed(1)} frames per second`}
+    }
+  }catch(err){$('mediaNote').textContent='Video stopped: '+err.message}
+});
+$('mStop').addEventListener('click',()=>{mediaRun++;$('mbar').style.width='0';if(cmd)send('K');$('mediaNote').textContent='Back to eyes.'});
 
 // ---------- buttons ----------
 $('moods').innerHTML=BUTTONS.map(([n,v])=>`<button data-m="${v}">${n}</button>`).join('');
