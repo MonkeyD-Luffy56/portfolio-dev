@@ -104,7 +104,7 @@ Adafruit_GC9A01A tft(TFT_CS, TFT_DC, TFT_RST);
 BLEService        mascotSvc("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001");
 BLECharacteristic cmdChar  ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002", BLEWrite | BLEWriteWithoutResponse, 20);
 BLECharacteristic statChar ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003", BLERead | BLENotify, 32);
-BLECharacteristic imgChar  ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0004", BLEWrite | BLEWriteWithoutResponse, 200);  // picture bytes
+BLECharacteristic imgChar  ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0004", BLEWrite | BLEWriteWithoutResponse, 180);  // picture bytes
 bool bleOk = false;
 volatile bool phoneJustConnected = false, phoneJustLeft = false;
 
@@ -682,7 +682,7 @@ void adjustTime(int delta) {
 //    X  clear chat text,  W<text> add up to 19 chars,  Y  show it on the screen
 // =============================================================
 // every write from the phone goes into a small queue (fast writes would overwrite each other)
-const int QN = 12;
+const int QN = 8;
 char cmdQ[QN][21];
 volatile int qHead = 0, qTail = 0;
 // ---------- pictures + video frames from the phone ----------
@@ -690,8 +690,10 @@ volatile int qHead = 0, qTail = 0;
 //   then the pixel bytes arrive on imgChar, row by row; each row is drawn as soon as it is complete
 //   K   close the picture and go back to the eyes
 int imgW = 0, imgH = 0, imgFmt = 0, imgScale = 2, imgX0 = 0, imgY0 = 0, imgRow = 0, rowFill = 0;
-uint8_t rowSrc[240];
-uint16_t line565[240];
+// the picture buffers borrow the eye canvas memory (the eyes are not drawn while a picture
+// is up) - the board only has 32 KB of RAM and Bluetooth needs a lot of it
+uint8_t  *rowSrc()  { return (uint8_t *)eyeBuf.getBuffer(); }          // 240 bytes
+uint16_t *line565() { return eyeBuf.getBuffer() + 256; }               // 240 pixels
 
 void imgHeader(const char *c) {
   int w = 0, h = 0, f = 0, sc = 2, clr = 1;
@@ -710,15 +712,15 @@ void drawImgRow() {
   int bpp = imgFmt ? 1 : 2;
   for (int x = 0; x < imgW; x++) {
     uint16_t c;
-    if (bpp == 2) c = ((uint16_t)rowSrc[x * 2] << 8) | rowSrc[x * 2 + 1];
+    if (bpp == 2) c = ((uint16_t)rowSrc()[x * 2] << 8) | rowSrc()[x * 2 + 1];
     else {
-      uint8_t v = rowSrc[x];
+      uint8_t v = rowSrc()[x];
       c = ((((v >> 5) & 7) * 31 / 7) << 11) | ((((v >> 2) & 7) * 63 / 7) << 5) | ((v & 3) * 31 / 3);
     }
-    for (int k = 0; k < imgScale; k++) line565[x * imgScale + k] = c;
+    for (int k = 0; k < imgScale; k++) line565()[x * imgScale + k] = c;
   }
   for (int k = 0; k < imgScale; k++)
-    tft.drawRGBBitmap(imgX0, imgY0 + imgRow * imgScale + k, line565, imgW * imgScale, 1);
+    tft.drawRGBBitmap(imgX0, imgY0 + imgRow * imgScale + k, line565(), imgW * imgScale, 1);
 }
 
 void onImgWritten(BLEDevice d, BLECharacteristic ch) {
@@ -726,7 +728,7 @@ void onImgWritten(BLEDevice d, BLECharacteristic ch) {
   const uint8_t *v = ch.value();
   int n = ch.valueLength(), rowBytes = imgW * (imgFmt ? 1 : 2);
   for (int i = 0; i < n && imgRow < imgH; i++) {
-    rowSrc[rowFill++] = v[i];
+    rowSrc()[rowFill++] = v[i];
     if (rowFill == rowBytes) { drawImgRow(); rowFill = 0; imgRow++; }
   }
   infoUntil = millis() + 60000;
@@ -836,6 +838,13 @@ void sendStatus() {
 // =============================================================
 unsigned long nextFrame = 0;
 
+// boot progress under "hello!", so a hang shows where it stopped
+void bootStep(const char *s) {
+  Serial.print("boot: "); Serial.println(s);
+  tft.fillRect(0, 150, 240, 20, BLACK);
+  centerText(s, 152, 2, DIM);
+}
+
 void setup() {
   Serial.begin(115200);
   for (int i = 0; i < 4; i++) pinMode(SW[i], INPUT);
@@ -856,10 +865,12 @@ void setup() {
   centerText("hello!", 110, 3, MAIN);
 
   randomSeed(analogRead(POT) * 31 + analogRead(LDR) + micros());
+  bootStep("clock");
   RTC.begin();
   setUploadTime();
   chirp();
 
+  bootStep("bluetooth");
   if (BLE.begin()) {
     BLE.setLocalName("DeskMascot");
     BLE.setDeviceName("DeskMascot");
@@ -875,7 +886,9 @@ void setup() {
     BLE.advertise();
     bleOk = true;
     Serial.println("Bluetooth ready: DeskMascot");
-  } else Serial.println("Bluetooth failed to start - update the R4 WiFi firmware");
+    bootStep("bluetooth ok");
+  } else { Serial.println("Bluetooth failed to start - update the R4 WiFi firmware"); bootStep("no bluetooth"); delay(1500); }
+  bootStep("sensors");
 
   long s = 0;
   for (int i = 0; i < 10; i++) { int r = analogRead(LDR); s += LDR_INVERT ? 1023 - r : r; delay(20); }
