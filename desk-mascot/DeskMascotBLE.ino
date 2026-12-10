@@ -12,6 +12,8 @@
     Open the DeskMascot remote page in the Bluefy browser on the iPhone, tap Connect.
     The phone sets the clock, and can: tilt -> eyes follow, shake -> dizzy,
     loud clap -> surprised, pick a mood, change the colour, mute, pet it.
+    Camera: eyes follow your face, it says hello when you come back. Voice: while you talk
+    its eyes widen and bob with your voice, and it chirps back when you stop.
     The screen shows "PHONE" when it connects. It still works on its own without the phone.
 
   BUTTONS
@@ -93,7 +95,7 @@ const int POT = A0, LDR = A1, LM35 = A2;
 #define TFT_DC  9
 #define TFT_RST 8
 
-enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED };
+enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED, LISTENING };
 enum Mode { M_EYES, M_TIME, M_DATE, M_TEMP, M_MSG, M_BINARY, M_SET };
 
 Adafruit_GC9A01A tft(TFT_CS, TFT_DC, TFT_RST);
@@ -216,6 +218,8 @@ unsigned long lastIR = 0, lastDizzy = 0, lastWave = 0, lastDarkEnd = 0, lastLigh
 bool skipScared = false;
 unsigned long lastNoise = 0, phoneLookAt = 0;
 float phoneLX = 0, phoneLY = 0;
+unsigned long listenUntil = 0, talkStart = 0, lastGreet = 0, lastFaceSeen = 0;
+int voiceLevel = 0;          // 1-9 while you talk to it
 float lightSlow = 500;
 
 // cooldown check: true if this trigger may fire now (and starts its 10 s cooldown)
@@ -314,7 +318,7 @@ Mood pickMood() {
   int hour = t.getHour();
 
   // when a reaction / peek / happy burst ends -> normal for a few seconds
-  bool special = now < loveUntil || now < surpriseUntil || now < dizzyUntil ||
+  bool special = now < loveUntil || now < surpriseUntil || now < dizzyUntil || now < listenUntil ||
                  now < peekUntil || now < happyUntil || now < yawnUntil || isDark || napping;
   if (wasSpecial && !special) settleToNormal();
   wasSpecial = special;
@@ -324,6 +328,7 @@ Mood pickMood() {
   if (now < dizzyUntil)    return DIZZY;
   if (isDark) return (!skipScared && now - darkAt < SCARED_MS) ? SCARED : HIDING;
   if (now < peekUntil)     return CONFUSED;
+  if (now < listenUntil)   return LISTENING;              // you are talking to it
 
   // night: short naps with long awake gaps
   if (hour < 6) {
@@ -430,6 +435,8 @@ void drawEye(int side) {
     case COLD:      tw = 40; th = 44; jitter = ((int)(T * 20)) % 2 ? 1 : -1;
                     eyeR = COLD_RGB[theme][0]; eyeG = COLD_RGB[theme][1]; eyeB = COLD_RGB[theme][2]; break;
     case HIDING:    th = 4; break;
+    case LISTENING: tw = 60; th = 66 + voiceLevel * 2;     // eyes widen and bob with your voice
+                    ox = lookX; oy = lookY - voiceLevel; shut = blinkShut * 0.5; break;
     default: break;
   }
   curW[side]  += (tw  - curW[side])  * 0.35;
@@ -634,6 +641,8 @@ void adjustTime(int delta) {
 //    C<n>        colour theme 0-4                     4 dizzy 5 sleepy 6 confused)
 //    L<x>,<y>    tilt look (-10..10)        S  shake -> dizzy      N  loud noise -> surprised
 //    P           pet (like SW4)             Q1 / Q0  mute / sound on
+//    V<0-9>      your voice level while you talk (0 = you stopped)
+//    F1 / F0     camera sees a face / lost it   (position comes as L)
 // =============================================================
 void onPhoneConnect(BLEDevice d)    { phoneJustConnected = true; }
 void onPhoneDisconnect(BLEDevice d) { phoneJustLeft = true; }
@@ -678,6 +687,23 @@ void handleCmd(const char *c) {
     case 'P':
       if (mode != M_EYES && mode != M_SET) enterEyes();
       interact(); happyUntil = now + 3000; chirp();
+      break;
+    case 'V':
+      if (v > 0) {
+        if (now >= listenUntil) { talkStart = now; interact(); }
+        voiceLevel = imin(v, 9);
+        listenUntil = now + 700;
+      } else if (now < listenUntil) {                         // you stopped talking
+        listenUntil = 0; voiceLevel = 0;
+        if (now - talkStart > 1500) { happyUntil = now + 1500; chirp(); }   // it "answers"
+      }
+      break;
+    case 'F':
+      if (v == 1 && now - lastFaceSeen > 20000 && now - lastGreet > 30000) {   // hello after a while away
+        lastGreet = now; interact(); happyUntil = now + 2500; chirp();
+      }
+      if (v == 1) lastFaceSeen = now;
+      if (now - lastInteract > 5000) interact();             // someone is here: not bored
       break;
     case 'Q': silentMode = (v == 1); noTone(BUZZER); if (!silentMode) beep(1500, 60); break;
   }

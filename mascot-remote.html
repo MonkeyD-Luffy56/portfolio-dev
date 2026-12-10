@@ -70,13 +70,22 @@ button:disabled{opacity:.4}
 .meter{height:6px;border-radius:3px;background:#2a2a30;margin-top:8px;overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:var(--acc)}
 .note{font-size:13px;color:var(--mute);margin:4px 2px 0}
+.cam{position:relative;margin-top:10px;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:4/3}
+.cam[hidden]{display:none}
+.cam video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1);display:block}
+.cam i{position:absolute;border:2px solid var(--acc);border-radius:10px;display:none}
 </style>
 <h2>Phone sensors</h2>
 <div class="row"><p>Tilt to look<small>Eyes follow your phone</small></p><button class="sw" id="tTilt" role="switch" aria-checked="false" aria-label="Tilt to look"></button></div>
 <div class="row"><p>Shake for dizzy<small>Give the phone a good shake</small></p><button class="sw" id="tShake" role="switch" aria-checked="false" aria-label="Shake for dizzy"></button></div>
+<div class="row"><p>Clap to surprise<small>A sharp clap or bang</small></p><button class="sw" id="tMic" role="switch" aria-checked="false" aria-label="Clap to surprise"></button></div>
 <div class="row" style="display:block"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
-  <p>Clap to surprise<small>Uses the mic, nothing is recorded</small></p><button class="sw" id="tMic" role="switch" aria-checked="false" aria-label="Clap to surprise"></button></div>
-  <div class="meter"><i id="lvl"></i></div></div>
+  <p>Talk to it<small>Eyes widen while you talk, it chirps back</small></p><button class="sw" id="tTalk" role="switch" aria-checked="false" aria-label="Talk to it"></button></div>
+  <div class="meter"><i id="lvl"></i></div><p class="note" id="talkNote" style="margin-top:6px">Mic is only listened to live, nothing is recorded or sent.</p></div>
+<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+  <p>Camera: watch me<small>Eyes follow your face, it says hi when you come back</small></p><button class="sw" id="tCam" role="switch" aria-checked="false" aria-label="Camera watch me"></button></div>
+  <div class="cam" id="camBox" hidden><video id="vid" playsinline muted></video><i id="fbox"></i></div>
+  <p class="note" id="camNote"></p></div>
 <p class="note" id="sensNote"></p>
 
 <style>
@@ -101,7 +110,7 @@ button:disabled{opacity:.4}
 const SVC='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001',CMD='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002',STAT='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003';
 const THEMES=[['Amber','#ffa51e'],['Blue','#3caaff'],['Coral','#ff6e5a'],['Lilac','#c896ff'],['Green','#78f08c']];
 const SCARED=['#aad2ff','#fff096','#a0f0ff','#b4ffd2','#e1beff'];
-const MOODNAME=['Normal','Happy','Love','Sleepy','Hot','Cold','Surprised','Dizzy','Confused','Scared','Hiding','Bored'];
+const MOODNAME=['Normal','Happy','Love','Sleepy','Hot','Cold','Surprised','Dizzy','Confused','Scared','Hiding','Bored','Listening'];
 const BUTTONS=[['Normal',0],['Happy',1],['Love',2],['Surprised',3],['Dizzy',4],['Sleepy',5],['Confused',6]];
 const $=id=>document.getElementById(id);
 let dev=null,cmd=null,busy=Promise.resolve(),pending=0,theme=0,mood=0,silent=false;
@@ -124,6 +133,7 @@ function drawFace(){
     case 9:s=both(44,54,SCARED[theme]);break;
     case 10:s=both(56,4);break;
     case 11:s=both(60,34,c+'b0');break;
+    case 12:s=eye(75,60,74,-4,c)+eye(165,60,74,-4,c);break;
     default:s=both(56,64);
   }
   $('face').innerHTML=`<g class="eyes">${s}</g>`;
@@ -196,30 +206,98 @@ function onMotion(e){
   if(g>18&&now-lastShake>3000){lastShake=now;send('S');if(navigator.vibrate)navigator.vibrate(60)}
 }
 
-// ---------- mic ----------
-let mic=null,raf=0,lastClap=0,avg=0;
-async function micOn(){
+// ---------- mic: claps and talking share one stream ----------
+let mic=null,raf=0,lastClap=0,avg=0,clapOn=false,talkOn=false;
+let speaking=false,voiceSince=0,quietSince=0,lastV=0,lastVt=0,floor=0.01;
+async function micStart(){
+  if(mic)return true;
   try{
-    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false}});
     const ctx=new (window.AudioContext||window.webkitAudioContext)();
     const an=ctx.createAnalyser();an.fftSize=1024;ctx.createMediaStreamSource(stream).connect(an);
-    const buf=new Float32Array(an.fftSize);mic={stream,ctx};
-    const loop=()=>{an.getFloatTimeDomainData(buf);let s=0;for(const v of buf)s+=v*v;
-      const rms=Math.sqrt(s/buf.length),now=performance.now();
+    const buf=new Float32Array(an.fftSize),fr=new Uint8Array(an.frequencyBinCount);
+    const hz=ctx.sampleRate/an.fftSize;mic={stream,ctx};
+    const loop=()=>{
+      an.getFloatTimeDomainData(buf);an.getByteFrequencyData(fr);
+      let s=0;for(const v of buf)s+=v*v;const rms=Math.sqrt(s/buf.length),now=performance.now();
+      let vb=0,all=1;for(let i=1;i<fr.length;i++){all+=fr[i];if(i*hz>250&&i*hz<3000)vb+=fr[i]}
+      const voicey=vb/all>0.6;                                   // most energy in the speech band
       $('lvl').style.width=Math.min(100,rms*400)+'%';
-      if(rms>0.25&&rms>avg*4&&now-lastClap>2000){lastClap=now;send('N')}
+      if(!speaking)floor=floor*0.98+Math.min(rms,0.05)*0.02;     // learn the room's background noise
+      // clap: sudden spike, not in the middle of talking
+      if(clapOn&&rms>0.25&&rms>avg*4&&!(speaking&&now-voiceSince>300)&&now-lastClap>2000){lastClap=now;send('N')}
+      // talking: voice-band sound above the room noise for a moment
+      if(talkOn){
+        const loud=rms>Math.max(0.02,floor*3)&&voicey;
+        if(loud){quietSince=0;if(!voiceSince)voiceSince=now;
+          if(!speaking&&now-voiceSince>250){speaking=true;$('talkNote').textContent='Listening…'}}
+        else{if(!quietSince)quietSince=now;if(!speaking&&now-quietSince>200)voiceSince=0;
+          if(speaking&&now-quietSince>600){speaking=false;voiceSince=0;send('V0');lastV=0;$('talkNote').textContent='Mic is only listened to live, nothing is recorded or sent.'}}
+        if(speaking){const lv=Math.max(1,Math.min(9,Math.round(rms*60)));
+          if((lv!==lastV&&now-lastVt>150)||now-lastVt>400){lastV=lv;lastVt=now;send('V'+lv)}}
+      }
       avg=avg*0.95+rms*0.05;raf=requestAnimationFrame(loop)};
     loop();return true;
-  }catch(e){$('sensNote').textContent='The mic is not available here. In Bluefy, allow microphone access in iPhone Settings › Bluefy.';return false}
+  }catch(e){$('sensNote').textContent='The mic is not available here. Allow it in iPhone Settings › Bluefy › Microphone, then reload.';return false}
 }
-function micOff(){if(!mic)return;cancelAnimationFrame(raf);mic.stream.getTracks().forEach(t=>t.stop());mic.ctx.close();mic=null;$('lvl').style.width='0'}
+function micStopIfUnused(){if(!mic||clapOn||talkOn)return;cancelAnimationFrame(raf);mic.stream.getTracks().forEach(t=>t.stop());mic.ctx.close();mic=null;$('lvl').style.width='0'}
+
+// ---------- camera: follow a face (falls back to following movement) ----------
+let cam=null,det=null,camTimer=0,faceSeen=false,lastFaceT=0,prev=null;
+const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+async function loadDetector(){
+  try{
+    const v=await import(MP+'/vision_bundle.mjs');
+    const files=await v.FilesetResolver.forVisionTasks(MP+'/wasm');
+    return await v.FaceDetector.createFromOptions(files,{runningMode:'VIDEO',
+      baseOptions:{delegate:'CPU',modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite'}});
+  }catch(e){return null}
+}
+function lookAt(cx,cy){                                            // cx, cy: 0..1 in the camera picture
+  const x=Math.max(-10,Math.min(10,Math.round((cx-0.5)*-24))),y=Math.max(-6,Math.min(6,Math.round((cy-0.45)*16)));
+  send(`L${x},${y}`);
+}
+function markFace(on){if(on!==faceSeen){faceSeen=on;send(on?'F1':'F0')}}
+async function camStart(){
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:320,height:240},audio:false});
+    const vid=$('vid');vid.srcObject=stream;await vid.play();cam={stream};$('camBox').hidden=false;
+    $('camNote').textContent='Loading face finder…';
+    det=det||await loadDetector();
+    $('camNote').textContent=det?'Prop the phone up facing you, near the mascot.':'Face finder could not load, so it follows movement instead.';
+    const cv=document.createElement('canvas');cv.width=48;cv.height=36;const g=cv.getContext('2d',{willReadFrequently:true});
+    const box=$('fbox');
+    const tick=()=>{
+      if(!cam)return;const now=performance.now();
+      if(det){
+        const r=det.detectForVideo(vid,now).detections;
+        if(r.length){const b=r[0].boundingBox,W=vid.videoWidth,H=vid.videoHeight;
+          const cx=(b.originX+b.width/2)/W,cy=(b.originY+b.height/2)/H;
+          box.style.display='block';box.style.left=(100-(b.originX+b.width)/W*100)+'%';box.style.top=b.originY/H*100+'%';
+          box.style.width=b.width/W*100+'%';box.style.height=b.height/H*100+'%';
+          lookAt(cx,cy);lastFaceT=now;markFace(true);
+        }else{box.style.display='none';if(now-lastFaceT>3000)markFace(false)}
+      }else{                                                         // movement: centre of changed pixels
+        g.drawImage(vid,0,0,48,36);const d=g.getImageData(0,0,48,36).data;
+        if(prev){let sx=0,sy=0,n=0;for(let i=0;i<d.length;i+=4){if(Math.abs(d[i+1]-prev[i+1])>30){const p=i/4;sx+=p%48;sy+=(p/48)|0;n++}}
+          if(n>25){lookAt(sx/n/48,sy/n/36);lastFaceT=now;markFace(true)}else if(now-lastFaceT>5000)markFace(false)}
+        prev=d.slice();
+      }
+      camTimer=setTimeout(tick,140);
+    };
+    tick();return true;
+  }catch(e){$('camNote').textContent='The camera is not available here. Allow it in iPhone Settings › Bluefy › Camera, then reload.';return false}
+}
+function camStop(){clearTimeout(camTimer);if(cam){cam.stream.getTracks().forEach(t=>t.stop());cam=null}$('camBox').hidden=true;$('fbox').style.display='none';markFace(false);prev=null}
 
 function toggle(id,fn){$(id).addEventListener('click',async()=>{
   const el=$(id),on=el.getAttribute('aria-checked')!=='true';
   if(await fn(on))el.setAttribute('aria-checked',String(on));})}
 toggle('tTilt',async on=>{if(on&&!await enableMotion())return false;tilt=on;b0=null;$('sensNote').textContent=on?'Hold the phone how you like, that position is the middle.':'';return true});
 toggle('tShake',async on=>{if(on&&!await enableMotion())return false;shake=on;return true});
-toggle('tMic',async on=>{if(on)return micOn();micOff();return true});
+toggle('tMic',async on=>{if(on&&!await micStart())return false;clapOn=on;micStopIfUnused();return true});
+toggle('tTalk',async on=>{if(on&&!await micStart())return false;talkOn=on;if(!on&&speaking){speaking=false;send('V0')}micStopIfUnused();return true});
+toggle('tCam',async on=>{if(on)return camStart();camStop();return true});
 
 // ---------- buttons ----------
 $('moods').innerHTML=BUTTONS.map(([n,v])=>`<button data-m="${v}">${n}</button>`).join('');
