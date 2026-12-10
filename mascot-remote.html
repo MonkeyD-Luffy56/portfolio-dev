@@ -188,6 +188,7 @@ function drawFace(){
 function q(fn){const p=busy.then(fn);busy=p.catch(()=>{});return p}   // one Bluetooth operation at a time
 function send(str){
   if(!cmd)return;
+  if(sendingPic&&'LVNSF'.includes(str[0]))return;                // sensors wait while a picture is sending
   if(pending>2&&str[0]==='L')return;            // drop tilt updates if the link is busy
   pending++;
   const data=new TextEncoder().encode(str);
@@ -408,15 +409,19 @@ function to332(d){                                                // Floyd-Stein
     o[y*w+x]=(q[0]<<5)|(q[1]<<2)|q[2];
     d.data[i]=q[0]*255/7;d.data[i+1]=q[1]*255/7;d.data[i+2]=q[2]*85}
   pg.putImageData(d,0,0);return o}
-function writeImg(part,sync){
-  return q(()=>sync||!img.writeValueWithoutResponse?img.writeValue(part):img.writeValueWithoutResponse(part));
-}
+// Every piece waits for the board to confirm it. Sending several pieces without waiting
+// overflowed the board's Bluetooth link while it was busy drawing, and froze it.
+function writeImg(part){return q(()=>img.writeValue(part))}
+let sendingPic=false;
 async function sendPicture(bytes,w,h,fmt,scale,clear,run){
+  sendingPic=true;try{return await sendPictureInner(bytes,w,h,fmt,scale,clear,run)}finally{sendingPic=false}
+}
+async function sendPictureInner(bytes,w,h,fmt,scale,clear,run){
   await q(()=>cmd.writeValue(new TextEncoder().encode(`I${w},${h},${fmt},${scale},${clear?1:0}`)));
   for(let i=0,n=0;i<bytes.length;n++){
     if(run!==mediaRun)return false;
     const part=bytes.slice(i,i+chunk);
-    try{await writeImg(part,n%6===5||i+chunk>=bytes.length)}
+    try{await writeImg(part)}
     catch(e){if(chunk>20){chunk=20;continue}throw e}                // link only takes small pieces
     i+=part.length;$('mbar').style.width=(i/bytes.length*100)+'%';
   }
