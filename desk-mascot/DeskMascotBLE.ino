@@ -479,6 +479,52 @@ void drawExtras() {
   }
 }
 
+// =============================================================
+//  SUBTITLES  -  chatbot replies typed out in small text under the eyes
+// =============================================================
+const int SUB_LINES = 3, SUB_CHARS = 25, SUB_Y = 174, SUB_CPS = 25;   // 25 letters per second
+char subLine[SUB_LINES][SUB_CHARS + 1];
+int subCount = 0, subTotal = 0, subDrawn = 0;
+unsigned long subStart = 0, subUntil = 0;
+
+void startSubtitle(const char *t) {
+  subCount = 0; subTotal = 0;
+  int len = strlen(t), i = 0;
+  while (i < len && subCount < SUB_LINES) {                  // word wrap into 3 short lines
+    while (i < len && t[i] == ' ') i++;
+    int end = imin(i + SUB_CHARS, len);
+    if (end < len) { int sp = end; while (sp > i && t[sp] != ' ') sp--; if (sp > i) end = sp; }
+    int k = imin(end - i, SUB_CHARS);
+    memcpy(subLine[subCount], t + i, k); subLine[subCount][k] = 0;
+    subTotal += k; subCount++; i = end;
+  }
+  subDrawn = 0;
+  subStart = millis();
+  subUntil = subStart + (unsigned long)subTotal * 1000 / SUB_CPS + 4000;   // stays 4 s after typing
+  tft.fillRect(0, SUB_Y - 2, 240, SUB_LINES * 12 + 4, BLACK);
+}
+
+// draws only the letters that are new since last frame (cheap), clears when time is up
+void drawSubtitle() {
+  if (subCount == 0) return;
+  unsigned long now = millis();
+  if (now > subUntil) { tft.fillRect(0, SUB_Y - 2, 240, SUB_LINES * 12 + 4, BLACK); subCount = 0; return; }
+  int want = imin(subTotal, (int)((now - subStart) * SUB_CPS / 1000));
+  tft.setTextSize(1);
+  tft.setTextColor(LIGHT, BLACK);
+  int n = 0;
+  for (int l = 0; l < subCount; l++) {
+    int len = strlen(subLine[l]), x0 = 120 - len * 3, y = SUB_Y + l * 12;
+    for (int c = 0; c < len; c++, n++) {
+      if (n < subDrawn) continue;
+      if (n >= want) { subDrawn = want; return; }
+      tft.setCursor(x0 + c * 6, y);
+      tft.print(subLine[l][c]);
+    }
+  }
+  subDrawn = want;
+}
+
 void renderEyes() {
   unsigned long now = millis();
   T = now / 1000.0;
@@ -528,6 +574,7 @@ void renderEyes() {
     tft.drawRGBBitmap(EYE_X[side] - EW / 2, EYE_Y - EH / 2, eyeBuf.getBuffer(), EW, EH);
   }
   drawExtras();
+  drawSubtitle();
 }
 
 // =============================================================
@@ -553,6 +600,7 @@ void enterEyes() {
   mode = M_EYES;
   tft.fillScreen(BLACK);
   lastAcc = -1;
+  subDrawn = 0;                     // screen was wiped: retype the subtitle from the start
 }
 
 void showInfo(Mode m, unsigned long ms) {
@@ -814,9 +862,10 @@ void handleCmd(const char *c) {
     case 'X': sayText[0] = 0; break;
     case 'W': strncat(sayText, c + 1, sizeof(sayText) - 1 - strlen(sayText)); break;
     case 'Y':
-      if (sayText[0] && mode != M_SET) {
+      if (sayText[0] && mode != M_SET) {             // reply: typed as subtitles under the eyes
         interact();
-        showInfo(M_SAY, 2500 + 70UL * strlen(sayText));
+        if (mode != M_EYES) enterEyes();
+        startSubtitle(sayText);
         beep(1500, 30);
       }
       break;

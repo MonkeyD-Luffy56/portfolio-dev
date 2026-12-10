@@ -36,7 +36,9 @@ button:disabled{opacity:.4}
 .dot.on{background:#46d37a;box-shadow:0 0 10px #46d37a}
 .face{width:min(78vw,300px);aspect-ratio:1;margin:18px auto 10px;border-radius:50%;background:#000;
   border:6px solid #1d1d22;box-shadow:0 0 50px color-mix(in srgb,var(--acc) 22%,transparent);transition:box-shadow .4s}
+.face{position:relative}
 .face svg{width:100%;height:100%;display:block}
+.sub{position:absolute;left:10%;right:10%;top:72%;text-align:center;font:600 clamp(10px,3.2vw,12px)/1.35 ui-monospace,Menlo,monospace;color:color-mix(in srgb,var(--acc) 35%,#fff);white-space:pre}
 .eyes{transform-origin:120px 115px;animation:blink 5s infinite}
 @keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
@@ -51,7 +53,7 @@ button:disabled{opacity:.4}
 <div class="top">
   <div><h1>DeskMascot</h1><p class="sub"><span class="dot" id="dot"></span><span id="state">Not connected</span></p></div>
 </div>
-<div class="face"><svg viewBox="0 0 240 240" id="face" aria-label="Mascot face preview"></svg></div>
+<div class="face"><svg viewBox="0 0 240 240" id="face" aria-label="Mascot face preview"></svg><div class="sub" id="sub" aria-live="polite"></div></div>
 <div class="stats">
   <div class="stat"><b id="sMood">–</b><span>mood</span></div>
   <div class="stat"><b id="sTemp">–</b><span>room</span></div>
@@ -348,10 +350,17 @@ let pass='',hist=[],speakOn=true;
 try{pass=localStorage.getItem('mascotPass')||''}catch(e){}
 function bubble(cls,text){const p=document.createElement('p');p.className=cls;p.textContent=text;$('log').appendChild(p);$('log').scrollTop=1e6;return p}
 function askPass(){$('passForm').hidden=false;$('passIn').focus()}
+let subTimer=0;
+function typeSub(t){                                              // same typed subtitle as the mascot shows
+  clearInterval(subTimer);const el=$('sub'),words=t.split(' '),lines=[];let cur='';
+  for(const w of words){if((cur+' '+w).trim().length>25){if(cur)lines.push(cur);cur=w}else cur=(cur+' '+w).trim();if(lines.length===3)break}
+  if(cur&&lines.length<3)lines.push(cur);const full=lines.join('\n');let i=0;el.textContent='';
+  subTimer=setInterval(()=>{i++;el.textContent=full.slice(0,i);if(i>=full.length){clearInterval(subTimer);subTimer=setTimeout(()=>{el.textContent=''},4000)}},40);
+}
 function toScreen(t){                                            // the round screen only has plain ASCII
   t=t.replace(/[\u2018\u2019]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/[\u2013\u2014]/g,'-').replace(/[^\x20-\x7e]/g,'').trim();
   if(t.length>70)t=t.slice(0,67).trimEnd()+'...';
-  send('X');for(let i=0;i<t.length;i+=19)send('W'+t.slice(i,i+19));send('Y');
+  typeSub(t);send('X');for(let i=0;i<t.length;i+=19)send('W'+t.slice(i,i+19));send('Y');
 }
 function say(t){
   if(!speakOn||!window.speechSynthesis)return;
