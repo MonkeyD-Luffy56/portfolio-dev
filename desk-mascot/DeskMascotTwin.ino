@@ -27,8 +27,8 @@
 #include <EEPROM.h>
 
 const uint32_t SPI_HZ = 16000000;    // lower to 8000000 if the picture looks broken
-const int ROT_L = 1, ROT_R = 1;      // screen rotation: 0 normal, 1 = 90, 2 = 180, 3 = 270 degrees
-                                      // (sideways the other way? use 3)
+const int ROT_L = 1, ROT_R = 3;      // screens are mounted facing opposite ways (headers outward)
+                                      // 0 normal, 1 = 90, 2 = 180, 3 = 270 degrees; swap 1 and 3 if both are upside down
 const unsigned long BORED_AFTER = 300000;
 
 // mood numbers must match the phone page (HOT and COLD are unused)
