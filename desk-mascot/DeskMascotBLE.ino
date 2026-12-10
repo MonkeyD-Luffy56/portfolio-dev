@@ -13,8 +13,7 @@
   Libraries: Adafruit GC9A01A, Adafruit GFX, ArduinoBLE
 
   Crash safety: Bluetooth callbacks only queue data (all drawing happens in loop()),
-  the colour is saved only while no phone is connected, and a watchdog restarts the
-  board if it ever freezes for 5 s.
+  and the colour is saved only while no phone is connected.
 */
 #include "RTC.h"
 #include <SPI.h>
@@ -22,7 +21,6 @@
 #include <Adafruit_GC9A01A.h>
 #include <ArduinoBLE.h>
 #include <EEPROM.h>
-#include <WDT.h>
 
 // ---------------- settings ----------------
 const uint32_t SPI_HZ = 8000000;     // 4000000 if the picture looks broken
@@ -518,11 +516,9 @@ void setup() {
   lastInteract = millis();
   irFlag = false;
   toEyes();
-  WDT.begin(5000);                               // restart by itself if anything freezes for 5 s
 }
 
 void loop() {
-  WDT.refresh();
   pollButtons();
   readSensors();
   unsigned long now = millis();
