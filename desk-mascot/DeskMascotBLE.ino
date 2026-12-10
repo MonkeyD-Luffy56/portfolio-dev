@@ -135,9 +135,19 @@ void applyTheme() {
   LIGHT = tft.color565((themeR + 255 * 2) / 3, (themeG + 255 * 2) / 3, (themeB + 255 * 2) / 3);
 }
 
+// Writing the R4's EEPROM (really flash) blocks the chip for a moment. Doing that while the
+// phone is connected breaks the Bluetooth link and freezes the board, so the colour is only
+// saved 3 s after the last change AND while no phone is connected.
+unsigned long themeSaveAt = 0;
+void saveThemeIfIdle(bool phoneConnected) {
+  if (themeSaveAt == 0 || millis() < themeSaveAt || phoneConnected) return;
+  themeSaveAt = 0;
+  if (EEPROM.read(0) != theme) EEPROM.write(0, theme);
+}
+
 void nextTheme() {
   theme = (theme + 1) % NUM_THEMES;
-  EEPROM.write(0, theme);
+  themeSaveAt = millis() + 3000;          // saved later, see saveThemeIfIdle()
   applyTheme();
 }
 
@@ -670,7 +680,7 @@ void handleCmd(const char *c) {
       break;
     case 'C':
       if (v >= 0 && v < NUM_THEMES && v != theme) {
-        theme = v; EEPROM.write(0, theme); applyTheme();
+        theme = v; themeSaveAt = millis() + 3000; applyTheme();
         if (mode == M_EYES) { strcpy(msgText, THEME_NAME[theme]); showInfo(M_MSG, 1000); }
       }
       break;
@@ -793,6 +803,7 @@ void loop() {
   }
 
   // ---------- phone ----------
+  saveThemeIfIdle(bleOk && BLE.connected());
   if (bleOk) {
     BLE.poll();
     if (cmdChar.written()) {
