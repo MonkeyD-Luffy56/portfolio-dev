@@ -1,4 +1,0 @@
-<resources>
-    <string name="app_name">DeskMascot</string>
-    <string name="asset_statements">[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"https://tanmay-shivsharan.vercel.app\"}}]</string>
-</resources>

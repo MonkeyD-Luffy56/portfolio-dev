@@ -20,3 +20,9 @@ Setup, once: in Vercel → this project → Settings → Environment Variables a
 - `MASCOT_PASS` – any passcode; the phone page asks for it once
 
 then redeploy. The key stays on the server and never reaches the phone.
+
+## Phone apps
+
+- `android/` - native Kotlin app (Bluetooth, tilt/shake, mic, camera face-follow, chat, photo crop). Build with Android Studio or `gradle assembleRelease`.
+- `ios/` - native SwiftUI app for iPhone. Needs a Mac with Xcode; see `ios/README.md`.
+- The web remote (`/mascot-remote.html`) still works in Bluefy on iPhone and Chrome on Android.
