@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.tanmay.deskmascot",
+    "sha256_cert_fingerprints": ["6E:E3:1D:CE:89:FC:73:8B:D2:3C:41:1A:31:54:D5:53:D9:7A:F7:79:56:0A:AD:53:0B:AC:17:0F:B9:AF:39:53"]
+  }
+}]
