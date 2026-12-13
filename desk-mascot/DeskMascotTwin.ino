@@ -26,7 +26,9 @@
 #include <ArduinoBLE.h>
 #include <EEPROM.h>
 
-const uint32_t SPI_HZ = 16000000;    // lower to 8000000 if the picture looks broken
+const uint32_t SPI_HZ = 24000000;    // fastest the R4 can do; use 16000000 if you see speckles or stripes
+const bool FAST_SPI = true;          // false = old slower drawing, if the screens show garbage
+const int FRAME_MS = 41;             // 24 fps
 const int ROT_L = 1, ROT_R = 3;      // screens are mounted facing opposite ways (headers outward)
                                       // 0 normal, 1 = 90, 2 = 180, 3 = 270 degrees; swap 1 and 3 if both are upside down
 const unsigned long BORED_AFTER = 300000;
@@ -110,27 +112,62 @@ Mood pickMood() {
 }
 
 // ---------------- drawing one eye ----------------
-float T, lookX, lookY, blink, pulse, curW[2] = {100, 100}, curH[2] = {120, 120}, curOY[2];
+// Each frame: work out every eye's shape once (eyeGeom), then draw and send only the rows that
+// changed (the eye plus where it was last frame) in 34-row strips, straight to the screen.
+float T, dt, lookX, lookY, blink, pulse, curW[2] = {100, 100}, curH[2] = {120, 120}, curOY[2];
 float phoneLX, phoneLY;
 unsigned long phoneLookAt = 0;
 uint8_t eR, eG, eB;
 uint16_t eyeCol(float k) { k = k > 1 ? 1 : k; return c565(eR * k, eG * k, eB * k); }
+float ease(float rate) { return 1 - exp(-rate * dt); }      // smooth glide, same speed at any frame rate
+
+struct Eye { int cx, cy, w, h, top, bot; float shut; bool full; };
+Eye ey[2];
+int lastTop[2] = {0, 0}, lastBot[2] = {RH, RH};
 
 // all coordinates are in the 160x170 eye area; bandY shifts them into the current strip
 void rr(int x, int y, int w, int h, int r, uint16_t c) { band.fillRoundRect(x, y - bandY, w, h, r, c); }
 void rect(int x, int y, int w, int h, uint16_t c)       { band.fillRect(x, y - bandY, w, h, c); }
 void circ(int x, int y, int r, uint16_t c)              { band.fillCircle(x, y - bandY, r, c); }
 
-void bigEye(int cx, int cy, int w, int h, float shut) {
-  int x = cx - w / 2, y = cy - h / 2, r = imin(26, h / 2);
+void eyeGeom(int s) {
+  float tw = 100, th = 120, toy = 0, shut = 0;
+  int ox = 0, oy = 0, jit = 0, bob = 0;
+  switch (mood) {
+    case NORMAL:    ox = lookX; oy = lookY; shut = blink; break;
+    case HAPPY:     tw = 116; th = 40; ox = lookX; bob = 9 * sin(T * 10); break;
+    case SURPRISED: tw = 120; th = 150; break;
+    case SCARED:    tw = 80; th = 100; jit = ((int)(T * 30)) % 2 ? 3 : -3; break;
+    case SLEEPY:    tw = 104; shut = 0.55 + 0.1 * sin(T * 1.5); break;
+    case BORED:     tw = 108; ox = lookX / 2; shut = 0.45 + 0.55 * blink; break;
+    case CONFUSED:  ox = lookX / 2; shut = blink; if (s) { th = 40; toy = -26; } break;
+    case HIDING:    th = 8; break;
+    case LISTENING: tw = 108; th = 124 + voiceLevel * 3; ox = lookX; oy = lookY - voiceLevel * 2; shut = blink / 2; break;
+    default: break;
+  }
+  float k = ease(11);
+  curW[s] += (tw - curW[s]) * k; curH[s] += (th - curH[s]) * k; curOY[s] += (toy - curOY[s]) * k;
+  Eye &e = ey[s];
+  e.cx = RW / 2 + ox + jit; e.cy = RH / 2 + oy + (int)curOY[s] + bob;
+  e.w = curW[s]; e.h = imax(8, curH[s]); e.shut = shut;
+  e.full = mood == LOVE || mood == DIZZY;
+  e.top = e.full ? 0 : imax(0, e.cy - e.h / 2 - 8);
+  e.bot = e.full ? RH : imin(RH, e.cy + e.h / 2 + 8);
+  if (s == 1 && (mood == SLEEPY || mood == CONFUSED)) e.top = 0;      // room for the z / ?
+}
+
+void bigEye(int side) {                 // (takes a number, not an Eye: the Arduino IDE trips over struct parameters)
+  const Eye &e = ey[side];
+  int x = e.cx - e.w / 2, y = e.cy - e.h / 2, w = e.w, h = e.h, r = imin(26, h / 2);
   rr(x - 6, y - 6, w + 12, h + 12, r + 6, eyeCol(0.35 + 0.1 * pulse));                 // glow
   rr(x, y, w, h, r, eyeCol(0.85 + 0.15 * pulse));
-  if (h > 16) for (int sy = y + 5; sy < y + h - 4; sy += 6) rect(x + 5, sy, w - 10, 2, eyeCol(0.62));   // scanlines
-  int shY = y + (int)fmod(T * 70, h + 40) - 20;                                         // shimmer
+  if (h > 16) for (int sy = y + 5; sy < y + h - 4; sy += 6)                           // scanlines
+    if (sy >= bandY - 2 && sy < bandY + BAND) rect(x + 5, sy, w - 10, 2, eyeCol(0.62));
+  int shY = y + (int)fmod(T * 70, h + 40) - 20;                                        // shimmer
   if (h > 30 && shY > y + 4 && shY < y + h - 6) rect(x + 8, shY, w - 16, 3, LIGHT);
-  if (shut > 0.01) {                                                                    // eyelid
-    rect(0, 0, RW, y - 6 + (int)(shut * (h + 14)), BLACK);
-    if (shut > 0.85) rr(x, cy + h / 2 - 6, w, 6, 3, eyeCol(0.8));
+  if (e.shut > 0.01) {                                                                 // eyelid
+    rect(0, 0, RW, y - 6 + (int)(e.shut * (h + 14)), BLACK);
+    if (e.shut > 0.85) rr(x, e.cy + h / 2 - 6, w, 6, 3, eyeCol(0.8));
   }
 }
 
@@ -150,35 +187,61 @@ void drawEye(int side) {
     for (float a = 0; a < 4 * PI; a += 0.18) circ(cx + 5.5 * a * cos(a + rot), cy + 5.5 * a * sin(a + rot), 5, MAIN);
     return;
   }
-  float shut = 0;
-  int ox = 0, oy = 0, jit = 0, bob = 0;
-  switch (mood) {
-    case NORMAL:    ox = lookX; oy = lookY; shut = blink; break;
-    case HAPPY:     ox = lookX; bob = 9 * sin(T * 10); break;
-    case SCARED:    jit = ((int)(T * 30)) % 2 ? 3 : -3; eR = SCARE[theme][0]; eG = SCARE[theme][1]; eB = SCARE[theme][2]; break;
-    case SLEEPY:    shut = 0.55 + 0.1 * sin(T * 1.5); break;
-    case BORED:     ox = lookX / 2; shut = 0.45 + 0.55 * blink; eR = eR * 7 / 10; eG = eG * 7 / 10; eB = eB * 7 / 10; break;
-    case CONFUSED:  ox = lookX / 2; shut = blink; break;
-    case LISTENING: ox = lookX; oy = lookY - voiceLevel * 2; shut = blink / 2; break;
-    default: break;
-  }
-  bigEye(cx + ox + jit, cy + oy + (int)curOY[side] + bob, curW[side], imax(8, curH[side]), shut);
-  if (side == 1 && (mood == SLEEPY || mood == CONFUSED)) {          // little z / ? in the corner
+  if (mood == SCARED) { eR = SCARE[theme][0]; eG = SCARE[theme][1]; eB = SCARE[theme][2]; }
+  if (mood == BORED)  { eR = eR * 7 / 10; eG = eG * 7 / 10; eB = eB * 7 / 10; }
+  bigEye(side);
+  if (side == 1 && (mood == SLEEPY || mood == CONFUSED) && bandY == 0) {   // little z / ? in the corner
     band.setTextColor(MAIN);
     band.setTextSize(mood == SLEEPY ? 3 : 4);
-    band.setCursor(RW - 34, 2 - bandY);
+    band.setCursor(RW - 34, 2);
     band.print(mood == SLEEPY ? (((int)(T / 0.7)) % 2 ? "Z" : "z") : "?");
   }
 }
 
-void eyeTargets(int side) {           // glide sizes once per frame (not once per strip)
-  float tw = 100, th = 120, toy = 0;
-  if (mood == HAPPY) { tw = 116; th = 40; } else if (mood == SURPRISED) { tw = 120; th = 150; }
-  else if (mood == SCARED) { tw = 80; th = 100; } else if (mood == SLEEPY) tw = 104;
-  else if (mood == BORED) tw = 108; else if (mood == HIDING) th = 8;
-  else if (mood == CONFUSED && side) { th = 40; toy = -26; }
-  else if (mood == LISTENING) { tw = 108; th = 124 + voiceLevel * 3; }
-  curW[side] += (tw - curW[side]) * 0.35; curH[side] += (th - curH[side]) * 0.35; curOY[side] += (toy - curOY[side]) * 0.35;
+// send `rows` rows of the strip buffer to screen s in one go
+void pushStrip(int s, int y, int rows) {
+  uint16_t *p = band.getBuffer();
+  if (!FAST_SPI) { scr[s]->drawRGBBitmap(RX, RY + y, p, RW, rows); return; }
+  int n = RW * rows;
+  for (int i = 0; i < n; i++) p[i] = (p[i] << 8) | (p[i] >> 8);   // the screen wants high byte first
+  scr[s]->startWrite();
+  scr[s]->setAddrWindow(RX, RY + y, RW, rows);
+  SPI.transfer(p, n * 2);                                         // whole strip in one block
+  scr[s]->endWrite();
+}
+
+void renderEyes() {
+  static unsigned long lastAt = 0;
+  unsigned long now = millis();
+  dt = lastAt ? (now - lastAt) / 1000.0 : 0.04; if (dt > 0.1) dt = 0.1;
+  lastAt = now;
+  T = now / 1000.0;
+  mood = pickMood();
+  static unsigned long nextGlance = 3000, glanceEnd = 0, nextBlink = 2000, blinkAt = 0;
+  static float gx, gy;
+  static bool dbl;
+  if (now >= nextGlance) { gx = random(2) ? 18 : -18; gy = random(-8, 6); glanceEnd = now + random(700, 1500); nextGlance = now + random(5000, 10000); }
+  float tx = now < glanceEnd ? gx : 0, ty = now < glanceEnd ? gy : 0;
+  if (now - phoneLookAt < 1500) { tx = phoneLX * 2; ty = phoneLY * 2; }
+  float k = ease(8);
+  lookX += (tx - lookX) * k; lookY += (ty - lookY) * k;
+  if (now >= nextBlink) { blinkAt = now; dbl = random(100) < 15; nextBlink = now + random(2000, 6000); }
+  unsigned long b = now - blinkAt;
+  blink = b < 180 ? sin(b / 180.0 * PI) : (dbl && b >= 240 && b < 420) ? sin((b - 240) / 180.0 * PI) : 0;
+  pulse = 0.5 + 0.5 * sin(T * 2.5);
+  for (int s = 0; s < 2; s++) {
+    eyeGeom(s);
+    int top = imin(ey[s].top, lastTop[s]), bot = imax(ey[s].bot, lastBot[s]);   // also wipe last frame
+    lastTop[s] = ey[s].top; lastBot[s] = ey[s].bot;
+    for (bandY = top; bandY < bot; bandY += BAND) {
+      drawEye(s);
+      pushStrip(s, bandY, imin(BAND, bot - bandY));
+    }
+  }
+  drawSubtitle();
+  static int frames = 0; static unsigned long fpsAt = 0;         // frame rate in the Serial Monitor
+  frames++;
+  if (now - fpsAt >= 2000) { Serial.print("fps: "); Serial.println(frames * 1000.0 / (now - fpsAt), 1); frames = 0; fpsAt = now; }
 }
 
 // ---------------- subtitles (chat replies, typed under the right eye) ----------------
@@ -214,31 +277,6 @@ void drawSubtitle() {
   subDrawn = want;
 }
 
-void renderEyes() {
-  unsigned long now = millis();
-  T = now / 1000.0;
-  mood = pickMood();
-  static unsigned long nextGlance = 3000, glanceEnd = 0, nextBlink = 2000, blinkAt = 0;
-  static float gx, gy;
-  static bool dbl;
-  if (now >= nextGlance) { gx = random(2) ? 18 : -18; gy = random(-8, 6); glanceEnd = now + random(700, 1500); nextGlance = now + random(5000, 10000); }
-  float tx = now < glanceEnd ? gx : 0, ty = now < glanceEnd ? gy : 0;
-  if (now - phoneLookAt < 1500) { tx = phoneLX * 2; ty = phoneLY * 2; }
-  lookX += (tx - lookX) * 0.3; lookY += (ty - lookY) * 0.3;
-  if (now >= nextBlink) { blinkAt = now; dbl = random(100) < 15; nextBlink = now + random(2000, 6000); }
-  unsigned long b = now - blinkAt;
-  blink = b < 250 ? sin(b / 250.0 * PI) : (dbl && b >= 330 && b < 580) ? sin((b - 330) / 250.0 * PI) : 0;
-  pulse = 0.5 + 0.5 * sin(T * 2.5);
-  for (int s = 0; s < 2; s++) {
-    eyeTargets(s);
-    for (bandY = 0; bandY < RH; bandY += BAND) {
-      drawEye(s);
-      scr[s]->drawRGBBitmap(RX, RY + bandY, band.getBuffer(), RW, BAND);
-    }
-  }
-  drawSubtitle();
-}
-
 // ---------------- clock screens (hours left eye, minutes right eye) ----------------
 Mode mode = M_EYES;
 unsigned long infoUntil = 0;
@@ -250,7 +288,7 @@ void text(int s, const char *t, int y, int size, uint16_t c) {
   scr[s]->setCursor(120 - (int)strlen(t) * 3 * size, y); scr[s]->print(t);
 }
 void clearBoth() { scr[0]->fillScreen(BLACK); scr[1]->fillScreen(BLACK); }
-void toEyes() { mode = M_EYES; clearBoth(); subDrawn = 0; }
+void toEyes() { mode = M_EYES; clearBoth(); subDrawn = 0; for (int s = 0; s < 2; s++) { lastTop[s] = 0; lastBot[s] = RH; } }
 void show(Mode m, unsigned long ms) { mode = m; infoUntil = millis() + ms; lastShown = -1; clearBoth(); }
 void flashMsg(const char *s, unsigned long ms) { strncpy(msg, s, 15); msg[15] = 0; show(M_MSG, ms); }
 
@@ -430,5 +468,9 @@ void loop() {
   if (mode == M_PIC && now > infoUntil) toEyes();
 
   static unsigned long nextFrame = 0;
-  if (mode == M_EYES && now >= nextFrame) { nextFrame = now + 50; renderEyes(); }   // up to 20 fps
+  if (mode == M_EYES && now >= nextFrame) {                           // 24 fps, steady pacing
+    nextFrame += FRAME_MS;
+    if (now - nextFrame > 200) nextFrame = now;                      // fell far behind: catch up
+    renderEyes();
+  }
 }
