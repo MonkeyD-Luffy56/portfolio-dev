@@ -316,11 +316,12 @@ void drawInfo() {
 const int RING = 512;
 uint8_t ring[RING];
 volatile int rHead = 0, rTail = 0;
+volatile bool picOpen = false;        // true only between a picture's start and its last row
 int imW, imH, imFmt, imSc, imX, imY, imRow, imFill;
 void picStart(const char *c) {
   int w = 0, h = 0, f = 0, sc = 2, clr = 1;
   sscanf(c + 1, "%d,%d,%d,%d,%d", &w, &h, &f, &sc, &clr);
-  if (w < 1 || h < 1 || sc < 1 || w * sc > 240 || h * sc > 240 || w * (f ? 1 : 2) > 240) return;
+  if (w < 1 || h < 1 || sc < 1 || w * sc > 240 || h * sc > 240 || w * (f ? 1 : 2) > 240) { picOpen = false; return; }
   imW = w; imH = h; imFmt = f; imSc = sc; imX = (240 - w * sc) / 2; imY = (240 - h * sc) / 2; imRow = imFill = 0;
   if (mode != M_PIC || clr) clearBoth();
   mode = M_PIC; infoUntil = millis() + 60000;
@@ -340,6 +341,7 @@ void picDrain() {
     }
     for (int s = 0; s < 2; s++) for (int k = 0; k < imSc; k++) scr[s]->drawRGBBitmap(imX, imY + imRow * imSc + k, line, imW * imSc, 1);
     imFill = 0; imRow++; done++; infoUntil = millis() + 60000;
+    if (imRow >= imH) { picOpen = false; rHead = rTail = 0; }      // finished: ready for the next one
   }
 }
 
@@ -358,8 +360,12 @@ void onCmd(BLEDevice, BLECharacteristic ch) {          // callbacks only copy da
   if (nx == qTail) return;
   int n = imin(ch.valueLength(), 20);
   memcpy(q[qHead], ch.value(), n); q[qHead][n] = 0; qHead = nx;
+  if (n && (ch.value()[0] == 'I' || ch.value()[0] == 'K')) {   // new picture or stop: drop old bytes now
+    rHead = rTail = 0; picOpen = ch.value()[0] == 'I';
+  }
 }
 void onImg(BLEDevice, BLECharacteristic ch) {
+  if (!picOpen) return;                                // stray bytes after a picture: ignore
   const uint8_t *v = ch.value();
   for (int i = 0; i < ch.valueLength(); i++) { int nx = (rHead + 1) % RING; if (nx == rTail) break; ring[rHead] = v[i]; rHead = nx; }
 }
@@ -400,7 +406,7 @@ void handle(const char *c) {
     case 'W': strncat(say, c + 1, sizeof(say) - 1 - strlen(say)); break;
     case 'Y': if (say[0]) { interact(); if (mode != M_EYES) toEyes(); startSubtitle(); } break;
     case 'I': picStart(c); break;
-    case 'K': rTail = rHead; if (mode == M_PIC) toEyes(); break;
+    case 'K': if (mode == M_PIC) toEyes(); break;
     case 'D': show(v ? M_DATE : M_TIME, 4000); break;
   }
 }
@@ -460,7 +466,7 @@ void loop() {
     if (phoneLeft) { phoneLeft = false; BLE.advertise(); }
     static unsigned long st = 0;
     bool conn = BLE.connected();
-    if (conn && now - st > 1000) { st = now; sendStatus(); }
+    if (conn && !picOpen && now - st > 1000) { st = now; sendStatus(); }   // quiet while a picture arrives
     if (saveAt && now > saveAt && !conn) { saveAt = 0; if (EEPROM.read(0) != theme) EEPROM.write(0, theme); }
   }
   if (mode == M_PIC) picDrain();

@@ -132,15 +132,27 @@ button:disabled{opacity:.4}
 .prev canvas{width:96px;height:96px;border-radius:50%;background:#000;image-rendering:pixelated;flex:none}
 .bar{height:8px;border-radius:4px;background:#2a2a30;overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;width:0;background:var(--acc)}
 </style>
-<h2>Show a photo or video</h2>
-<div class="pick">
-  <label>Photo<input type="file" id="pPhoto" accept="image/*"></label>
-  <label>Short video<input type="file" id="pVideo" accept="video/*"></label>
+<style>
+.crop{position:relative;width:min(100%,300px);aspect-ratio:1;margin:12px auto 0;border-radius:16px;overflow:hidden;background:#000;touch-action:none;cursor:grab}
+.crop canvas{width:100%;height:100%;display:block}
+.crop[hidden],.cropctl[hidden]{display:none}
+.cropctl{margin-top:10px}
+.cropctl input[type=range]{width:100%;accent-color:var(--acc)}
+.bar{height:8px;border-radius:4px;background:#2a2a30;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;width:0;background:var(--acc)}
+.pickBtn{display:flex;align-items:center;justify-content:center;min-height:56px;background:var(--card);border:1px solid var(--line);border-radius:14px;font-weight:600;cursor:pointer;position:relative}
+.pickBtn input{position:absolute;opacity:0;width:1px;height:1px}
+</style>
+<h2>Show a photo</h2>
+<label class="pickBtn">Choose a photo<input type="file" id="pPhoto" accept="image/*"></label>
+<div class="crop" id="cropBox" hidden><canvas id="cropCv" width="600" height="600"></canvas></div>
+<div class="cropctl" id="cropCtl" hidden>
+  <p class="note" style="margin:0 0 6px">Drag to move, pinch or use the slider to zoom. The circle is what the eye shows.</p>
+  <input type="range" id="zoom" min="1" max="4" step="0.01" value="1" aria-label="Zoom">
+  <div class="two"><button id="cropCancel">Cancel</button><button id="cropSend" style="background:var(--acc);color:#111;border:0">Send to mascot</button></div>
 </div>
-<div class="prev"><canvas id="pv" width="120" height="120"></canvas>
-  <div style="flex:1"><p class="note" id="mediaNote" style="margin:0">Photos take about 5–10 s to appear. Videos play as a slow, chunky slideshow.</p>
-  <div class="bar"><i id="mbar"></i></div>
-  <button id="mStop" style="margin-top:8px;width:100%">Back to eyes</button></div></div>
+<div class="bar"><i id="mbar"></i></div>
+<p class="note" id="mediaNote">Pick a photo, crop it, then send. It takes about 5–10 s to appear.</p>
+<button id="mStop" style="margin-top:4px;width:100%">Back to eyes</button>
 
 <h2>Eye colour</h2>
 <div class="sw5" id="themes"></div>
@@ -185,7 +197,8 @@ function drawFace(){
 }
 
 // ---------- Bluetooth ----------
-function q(fn){const p=busy.then(fn);busy=p.catch(()=>{});return p}   // one Bluetooth operation at a time
+// one Bluetooth operation at a time; a write that gets no answer in 4 s fails instead of freezing the page
+function q(fn){const p=busy.then(()=>Promise.race([fn(),new Promise((_,bad)=>setTimeout(()=>bad(new Error('no answer from the mascot')),4000))]));busy=p.catch(()=>{});return p}
 function send(str){
   if(!cmd)return;
   if(sendingPic&&'LVNSF'.includes(str[0]))return;                // sensors wait while a picture is sending
@@ -390,77 +403,78 @@ $('passForm').addEventListener('submit',e=>{e.preventDefault();pass=$('passIn').
 $('tSpeak').addEventListener('click',()=>{speakOn=!speakOn;$('tSpeak').setAttribute('aria-checked',String(speakOn));if(!speakOn&&window.speechSynthesis)speechSynthesis.cancel()});
 if(!pass)$('passForm').hidden=false;
 
-// ---------- photos and videos ----------
-// photo: 120x120 16-bit colour, shown 2x;  video frame: 80x80 8-bit colour (dithered), shown 3x
-let mediaRun=0,chunk=180;
-const pv=$('pv'),pg=pv.getContext('2d',{willReadFrequently:true});
-function cover(src,sw,sh,n){                                      // centre-crop into an n x n square
-  pv.width=pv.height=n;const k=Math.max(n/sw,n/sh);
-  pg.fillStyle='#000';pg.fillRect(0,0,n,n);pg.drawImage(src,(n-sw*k)/2,(n-sh*k)/2,sw*k,sh*k);
-  return pg.getImageData(0,0,n,n);
+// ---------- photos: pick, crop, send ----------
+// The crop square becomes 120x120 16-bit colour, shown 2x on the round screen.
+let mediaRun=0,chunk=180,sendingPic=false;
+const cv=$('cropCv'),cg=cv.getContext('2d'),out=document.createElement('canvas');
+out.width=out.height=120;const og=out.getContext('2d',{willReadFrequently:true});
+let pic=null,zoom=1,px=0,py=0;                                 // px,py: picture centre offset in crop pixels
+function baseScale(){return Math.max(cv.width/pic.width,cv.height/pic.height)}
+function clampPan(){const s=baseScale()*zoom,hw=(pic.width*s-cv.width)/2,hh=(pic.height*s-cv.height)/2;px=Math.max(-hw,Math.min(hw,px));py=Math.max(-hh,Math.min(hh,py))}
+function drawCrop(){
+  if(!pic)return;clampPan();const s=baseScale()*zoom,W=cv.width;
+  cg.fillStyle='#000';cg.fillRect(0,0,W,W);
+  cg.drawImage(pic,W/2+px-pic.width*s/2,W/2+py-pic.height*s/2,pic.width*s,pic.height*s);
+  cg.save();cg.fillStyle='rgba(0,0,0,.55)';cg.beginPath();cg.rect(0,0,W,W);cg.arc(W/2,W/2,W/2-4,0,Math.PI*2,true);cg.fill('evenodd');
+  cg.strokeStyle='rgba(255,255,255,.8)';cg.lineWidth=4;cg.beginPath();cg.arc(W/2,W/2,W/2-4,0,Math.PI*2);cg.stroke();cg.restore();
+}
+function showCrop(on){$('cropBox').hidden=!on;$('cropCtl').hidden=!on}
+$('pPhoto').addEventListener('change',e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  const url=URL.createObjectURL(f),im=new Image();
+  im.onload=()=>{URL.revokeObjectURL(url);pic=im;zoom=1;px=py=0;$('zoom').value=1;showCrop(true);drawCrop();
+    $('mediaNote').textContent='Crop it, then tap Send to mascot.'};
+  im.onerror=()=>{$('mediaNote').textContent='That photo format could not be opened.'};im.src=url;
+});
+$('zoom').addEventListener('input',()=>{zoom=+$('zoom').value;drawCrop()});
+const ptrs=new Map();let pinch0=0,zoom0=1;
+$('cropBox').addEventListener('pointerdown',e=>{$('cropBox').setPointerCapture(e.pointerId);ptrs.set(e.pointerId,[e.clientX,e.clientY]);
+  if(ptrs.size===2){const [a,b]=[...ptrs.values()];pinch0=Math.hypot(a[0]-b[0],a[1]-b[1]);zoom0=zoom}});
+$('cropBox').addEventListener('pointermove',e=>{
+  if(!ptrs.has(e.pointerId)||!pic)return;const old=ptrs.get(e.pointerId);ptrs.set(e.pointerId,[e.clientX,e.clientY]);
+  const k=cv.width/$('cropBox').clientWidth;
+  if(ptrs.size===1){px+=(e.clientX-old[0])*k;py+=(e.clientY-old[1])*k}
+  else if(ptrs.size===2&&pinch0){const [a,b]=[...ptrs.values()];zoom=Math.max(1,Math.min(4,zoom0*Math.hypot(a[0]-b[0],a[1]-b[1])/pinch0));$('zoom').value=zoom}
+  drawCrop();
+});
+['pointerup','pointercancel'].forEach(t=>$('cropBox').addEventListener(t,e=>{ptrs.delete(e.pointerId);if(ptrs.size<2)pinch0=0}));
+$('cropBox').addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(1,Math.min(4,zoom*(e.deltaY<0?1.08:0.93)));$('zoom').value=zoom;drawCrop()},{passive:false});
+$('cropCancel').addEventListener('click',()=>{pic=null;showCrop(false);$('mediaNote').textContent='Pick a photo, crop it, then send.'});
+
+function cropTo120(){                                           // same framing as the crop box, at 120x120
+  const s=baseScale()*zoom*120/cv.width;
+  og.fillStyle='#000';og.fillRect(0,0,120,120);
+  og.drawImage(pic,60+px*120/cv.width-pic.width*s/2,60+py*120/cv.width-pic.height*s/2,pic.width*s,pic.height*s);
+  return og.getImageData(0,0,120,120);
 }
 function to565(d){const o=new Uint8Array(d.width*d.height*2),p=d.data;
   for(let i=0,j=0;i<p.length;i+=4,j+=2){const c=((p[i]&248)<<8)|((p[i+1]&252)<<3)|(p[i+2]>>3);o[j]=c>>8;o[j+1]=c&255}return o}
-function to332(d){                                                // Floyd-Steinberg dither to 3-3-2 bits
-  const w=d.width,h=d.height,f=Float32Array.from(d.data),o=new Uint8Array(w*h),L=[7,7,3];
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4;let q=[];
-    for(let c=0;c<3;c++){const v=Math.max(0,Math.min(255,f[i+c])),lv=Math.round(v/255*L[c]);q.push(lv);
-      const e=v-lv*255/L[c];
-      if(x+1<w)f[i+4+c]+=e*7/16;if(y+1<h){if(x>0)f[i+(w-1)*4+c]+=e*3/16;f[i+w*4+c]+=e*5/16;if(x+1<w)f[i+(w+1)*4+c]+=e/16}}
-    o[y*w+x]=(q[0]<<5)|(q[1]<<2)|q[2];
-    d.data[i]=q[0]*255/7;d.data[i+1]=q[1]*255/7;d.data[i+2]=q[2]*85}
-  pg.putImageData(d,0,0);return o}
-// Every piece waits for the board to confirm it. Sending several pieces without waiting
-// overflowed the board's Bluetooth link while it was busy drawing, and froze it.
-function writeImg(part){return q(()=>img.writeValue(part))}
-let sendingPic=false;
-async function sendPicture(bytes,w,h,fmt,scale,clear,run){
-  sendingPic=true;try{return await sendPictureInner(bytes,w,h,fmt,scale,clear,run)}finally{sendingPic=false}
-}
-async function sendPictureInner(bytes,w,h,fmt,scale,clear,run){
-  await q(()=>cmd.writeValue(new TextEncoder().encode(`I${w},${h},${fmt},${scale},${clear?1:0}`)));
-  for(let i=0,n=0;i<bytes.length;n++){
-    if(run!==mediaRun)return false;
-    const part=bytes.slice(i,i+chunk);
-    try{await writeImg(part)}
-    catch(e){if(chunk>20){chunk=20;continue}throw e}                // link only takes small pieces
-    i+=part.length;$('mbar').style.width=(i/bytes.length*100)+'%';
-  }
-  return true;
-}
-function needLink(){if(!cmd||!img){$('mediaNote').textContent='Connect to the mascot first (and upload the newest sketch).';return false}return true}
-$('pPhoto').addEventListener('change',async e=>{
-  const f=e.target.files[0];e.target.value='';if(!f||!needLink())return;
-  const run=++mediaRun,url=URL.createObjectURL(f),im=new Image();
-  im.onload=async()=>{
-    URL.revokeObjectURL(url);const d=cover(im,im.naturalWidth,im.naturalHeight,120);
-    $('mediaNote').textContent='Sending photo…';const t0=performance.now();
-    try{if(await sendPicture(to565(d),120,120,0,2,true,run))$('mediaNote').textContent=`Shown in ${((performance.now()-t0)/1000).toFixed(1)} s. It stays for a minute.`}
-    catch(err){$('mediaNote').textContent='Sending failed: '+err.message}
-  };
-  im.onerror=()=>{$('mediaNote').textContent='That photo format could not be opened.'};im.src=url;
-});
-$('pVideo').addEventListener('change',async e=>{
-  const f=e.target.files[0];e.target.value='';if(!f||!needLink())return;
-  const run=++mediaRun,v=document.createElement('video');
-  v.muted=true;v.playsInline=true;v.preload='auto';v.src=URL.createObjectURL(f);
-  try{await new Promise((ok,bad)=>{v.onloadeddata=ok;v.onerror=bad})}catch(err){$('mediaNote').textContent='That video could not be opened.';return}
-  const len=Math.min(v.duration||0,10),step=0.25,frames=[];
-  $('mediaNote').textContent='Preparing frames…';
-  for(let t=0;t<len;t+=step){                                     // grab a frame every 0.25 s (first 10 s)
-    if(run!==mediaRun)return;
-    v.currentTime=t;await new Promise(r=>{v.onseeked=r;setTimeout(r,1500)});
-    frames.push(to332(cover(v,v.videoWidth,v.videoHeight,80)));$('mbar').style.width=(t/len*100)+'%';
-  }
-  URL.revokeObjectURL(v.src);
-  if(!frames.length){$('mediaNote').textContent='No frames found in that video.';return}
-  let first=true,shown=0;const t0=performance.now();
+function writeImg(part){return q(()=>img.writeValue(part))}     // each piece waits for the board's OK
+async function sendPicture(bytes,run){
+  sendingPic=true;
   try{
-    while(run===mediaRun){                                         // loops until you tap Back to eyes
-      for(const fr of frames){if(!await sendPicture(fr,80,80,1,3,first,run))return;first=false;shown++;
-        $('mediaNote').textContent=`Playing: ${(shown/((performance.now()-t0)/1000)).toFixed(1)} frames per second`}
+    await q(()=>cmd.writeValue(new TextEncoder().encode('K')));  // clear anything left from before
+    await q(()=>cmd.writeValue(new TextEncoder().encode('I120,120,0,2,1')));
+    for(let i=0;i<bytes.length;){
+      if(run!==mediaRun)return false;
+      const part=bytes.slice(i,i+chunk);
+      let ok=false;
+      for(let tries=0;tries<2&&!ok;tries++){try{await writeImg(part);ok=true}catch(e){if(chunk>20){chunk=20;break}}}
+      if(!ok){if(chunk===20&&part.length>20)continue;throw new Error('the mascot stopped answering. Tap Disconnect, then Connect again.')}
+      i+=part.length;$('mbar').style.width=(i/bytes.length*100)+'%';
     }
-  }catch(err){$('mediaNote').textContent='Video stopped: '+err.message}
+    return true;
+  }finally{sendingPic=false}
+}
+$('cropSend').addEventListener('click',async()=>{
+  if(!pic)return;
+  if(!cmd||!img){$('mediaNote').textContent='Connect to the mascot first (and upload the newest sketch).';return}
+  if(sendingPic){$('mediaNote').textContent='Still sending the last photo…';return}
+  const run=++mediaRun,t0=performance.now();
+  $('cropSend').disabled=true;$('mediaNote').textContent='Sending photo…';$('mbar').style.width='0';
+  try{if(await sendPicture(to565(cropTo120()),run))$('mediaNote').textContent=`Shown in ${((performance.now()-t0)/1000).toFixed(1)} s. It stays for a minute.`}
+  catch(err){$('mediaNote').textContent='Sending failed: '+err.message}
+  finally{$('cropSend').disabled=false}
 });
 $('mStop').addEventListener('click',()=>{mediaRun++;$('mbar').style.width='0';if(cmd)send('K');$('mediaNote').textContent='Back to eyes.'});
 
