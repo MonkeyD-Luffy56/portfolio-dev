@@ -49,7 +49,7 @@
 #define WIFI_PASS ""
 #endif
 #ifndef USE_WIFI
-#define USE_WIFI 1                      // in arduino_secrets.h: 0 = Bluetooth (phone page) even with a network set
+#define USE_WIFI 2                      // in arduino_secrets.h: 2 = choose by itself, 1 = always Wi-Fi, 0 = never
 #endif
 
 const uint32_t SPI_HZ = 24000000;    // fastest the R4 can do; use 16000000 if you see speckles or stripes
@@ -453,10 +453,21 @@ void onJoin(BLEDevice) { joined = true; }
 void onLeave(BLEDevice) { phoneLeft = true; }
 
 // Wi-Fi mode: ClaudeVoice connects to this port instead of using the cable
-const bool wifiMode = USE_WIFI && WIFI_NAME[0] != 0;
+// Choosing by itself (USE_WIFI 2): it starts on Bluetooth, so the phone page works. If 20 s go by with neither
+// ClaudeVoice on the USB cable nor a phone connected (on a power bank, say), it restarts on Wi-Fi. On Wi-Fi, if
+// ClaudeVoice turns up on the cable it goes back to Bluetooth (cable + Bluetooth gives both). If the network
+// isn't there it goes back to Bluetooth and waits 5 minutes before trying again. Unplugged and plugged back in,
+// it always starts on Bluetooth. (The R4 can't swap the two while running, so it notes the next one and restarts.)
+const int NEXT = 1;                      // EEPROM byte: how to start next time
+enum Next { N_BLE = 0, N_WIFI = 1, N_BLE_FAILED = 2 };
+const bool haveWifi = WIFI_NAME[0] != 0;
+bool wifiMode = false, autoMode = false;
+unsigned long usbJunAt = 0;                // when ClaudeVoice last wrote on the cable
+unsigned long noWifiUntil = 0;
 WiFiServer tcp(8766);
 WiFiClient pc;
 bool wifiUp = false;
+void restartAs(int next) { EEPROM.write(NEXT, next); delay(50); NVIC_SystemReset(); }
 
 // a line to ClaudeVoice, over USB and Wi-Fi
 void toPC(const char *s) {
@@ -474,6 +485,7 @@ void readLines(Stream &in, char *buf, int &n) {
     if (!n) continue;
     buf[n] = 0; n = 0;
     if (strchr("IABEG", buf[0])) continue;             // pictures and phone chat only come over Bluetooth
+    if (buf[0] == 'J' && &in == &Serial) usbJunAt = millis() | 1;
     int nx = (qHead + 1) % QN;
     if (nx != qTail) { memcpy(q[qHead], buf, 21); qHead = nx; }
   }
@@ -600,6 +612,11 @@ void setup() {
   RTC.begin();
   setUploadTime();
 
+  int next = EEPROM.read(NEXT);
+  if (next != N_BLE) EEPROM.write(NEXT, N_BLE);        // just this once: plugged in again, it starts on Bluetooth
+  autoMode = haveWifi && USE_WIFI == 2;
+  wifiMode = haveWifi && (USE_WIFI == 1 || (autoMode && next == N_WIFI));
+  if (next == N_BLE_FAILED) noWifiUntil = 5UL * 60 * 1000;
   if (wifiMode) {                                      // Wi-Fi instead of Bluetooth
     clearBoth(); text(0, "wi-fi", 110, 3, MAIN); text(1, "...", 110, 3, MAIN);
     if (WiFi.begin(WIFI_NAME, WIFI_PASS) == WL_CONNECTED) {
@@ -617,6 +634,7 @@ void setup() {
     return;
   }
   if (wifiMode) { clearBoth(); text(0, "no", 110, 3, MAIN); text(1, "wi-fi", 110, 3, MAIN); delay(2000); }
+  if (wifiMode && autoMode) restartAs(N_BLE_FAILED);   // back to Bluetooth, cleanly
   if (BLE.begin()) {
     BLE.setLocalName("DeskMascot"); BLE.setDeviceName("DeskMascot");
     BLE.setAdvertisedService(svc);
@@ -643,6 +661,16 @@ void loop() {
     if (now - checked > 60000) { checked = now; if (WiFi.status() != WL_CONNECTED) { WiFi.begin(WIFI_NAME, WIFI_PASS); tcp.begin(); } }
   }
   while (qTail != qHead) { char c[21]; memcpy(c, q[qTail], 21); qTail = (qTail + 1) % QN; handle(c); }
+  if (autoMode) {                                                      // choosing Wi-Fi or Bluetooth by itself
+    static unsigned long busyAt = 0;
+    bool onCable = usbJunAt && now - usbJunAt < 15000;                 // she says something at least every 4 s
+    if (onCable || (bleOk && BLE.connected())) busyAt = now;           // the cable or a phone is in use
+    if (wifiUp && onCable) restartAs(N_BLE);                           // on the PC's cable: Bluetooth gives both
+    if (bleOk && now - busyAt > 20000 && now > noWifiUntil) {
+      clearBoth(); text(0, "to", 110, 3, MAIN); text(1, "wi-fi", 110, 3, MAIN); delay(800);
+      restartAs(N_WIFI);
+    }
+  }
   if (bleOk) {
     if (joined) { joined = false; interact(); hold(HAPPY, 3000); flashMsg("PHONE", 1200); }
     if (phoneLeft) { phoneLeft = false; BLE.advertise(); }

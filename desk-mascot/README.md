@@ -33,9 +33,14 @@ The phone page's chat box goes to Claude, not Gemini: phone → Bluetooth → bo
 
 ## Wi-Fi (optional)
 
-The UNO R4 WiFi can't use Wi-Fi and Bluetooth at the same time, so in Wi-Fi mode the phone page can't connect; ClaudeVoice reaches the board without the cable instead.
+The UNO R4 WiFi can't use Wi-Fi and Bluetooth at the same time, so it picks one by itself (`USE_WIFI 2`, the default):
 
-1. Copy `arduino_secrets.example.h` to `arduino_secrets.h` next to the sketch and fill in the network name and password. It's in `.gitignore`: never commit it.
+- It starts on Bluetooth, so the phone page works, and stays there while ClaudeVoice is on the USB cable or a phone is connected (cable + Bluetooth gives you both).
+- After 20 s with neither (on a power bank, say) it restarts on Wi-Fi and ClaudeVoice finds it there. If ClaudeVoice turns up on the cable later, it goes back to Bluetooth.
+- If the network isn't there, it goes back to Bluetooth and waits 5 minutes before trying again. Unplugged and plugged back in, it always starts on Bluetooth.
+- `USE_WIFI 1` keeps it on Wi-Fi, `USE_WIFI 0` on Bluetooth.
+
+1. Copy `arduino_secrets.example.h` to `arduino_secrets.h` next to the sketch and fill in the network name and password. It's in `.gitignore`: never commit it. A Windows Mobile Hotspot must be set to the 2.4 GHz band (Settings → Network & internet → Mobile hotspot → Properties → Edit).
 2. Upload. At start the eyes show the board's address (`192.168` | `.137.23`).
 3. ClaudeVoice finds it by itself on this PC's Mobile Hotspot (Windows Settings → Network → Mobile hotspot: addresses `192.168.137.x`). On another network, set `CLAUDE_VOICE_DESK_MASCOT_HOST` to the address shown.
 
