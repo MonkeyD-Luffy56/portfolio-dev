@@ -5,7 +5,7 @@
     camera -> eyes follow you, voice -> listening face, chat -> subtitles, tilt, shake, moods,
     colours, photos/videos, clock.  No buttons, sensors or sound on the board itself.
 
-  JUNIPER LINK: plug the board into the PC by USB and run JuniperAI. She finds the board by herself and
+  JUNIPER LINK: plug the board into the PC by USB and run ClaudeVoice. She finds the board by herself and
     its eyes follow her: thinking (looks up and away, thought dots), talking (eyes bounce with her voice),
     listening, asleep, her moods, and her replies typed as subtitles. The phone page keeps working at the
     same time over Bluetooth. Juniper lets go of the USB port while the Arduino IDE compiles, so Upload
