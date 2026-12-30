@@ -14,21 +14,34 @@ Libraries: Adafruit GC9A01A, Adafruit GFX, ArduinoBLE.
 
 `DeskMascotTwin.ino` also listens on its USB cable. Plug the board into the PC that runs ClaudeVoice and its eyes follow her: thinking (eyes up and away, thought dots), talking (eyes bounce with her voice), listening, asleep, her moods, and her replies typed as subtitles. The phone page keeps working over Bluetooth at the same time and shows "Juniper linked".
 
-- Same one-line commands as Bluetooth, plus `J` + a letter for her: `t` thinking, `s0`-`s9` talking, `n` listening, `z` asleep, `i` none of those; `h` happy, `e` excited, `c` curious, `w` surprised, `q` confused, `v` love, `f` nervous, `d` dizzy; `J?` asks who it is (the board answers `DESKMASCOT JUNIPER 1`), `J0` means she's closing.
+- Same one-line commands as Bluetooth, plus `J` + a letter for her: `t` thinking, `s0`-`s9` talking, `n` listening, `z` asleep, `i` none of those; `h` happy, `e` excited, `c` curious, `w` surprised, `q` confused, `v` love, `f` nervous, `d` dizzy; `J?` asks who it is (the board answers `DESKMASCOT JUNIPER 2`), `Jk` + 6 digits shows the chat code, `J0` means she's closing.
 - Juniper only writes to a UNO R4 WiFi that answers `J?` that way, and lets go of the port while the Arduino IDE compiles or uploads. Close the IDE's Serial Monitor while she's linked.
-- Her ways are in the eyes even without her: curious looks round between moods, excited when you come back to the camera, a twinkle when something's exciting.
-- New moods for the phone: `M7` curious, `M8` thinking, `M9` excited. The status line has a sixth number: 1 while Juniper is linked.
+- Her ways are in the eyes even without her: springy eyes that overshoot a little and settle, a pixel glint that follows the look, tiny quick darts, a squash on every blink, the eye on the side she looks at a bit bigger; happy is closed ^ ^ arches with pink cheeks; sad droops at the outer corners; annoyed slants down to the nose; a wink when you pet it; curious looks round between moods, excited when you come back to the camera.
+- While Juniper walks or climbs on the PC screen the eyes follow her (`L` lines).
+- New moods for the phone: `M7` curious, `M8` thinking, `M9` excited, `M10` sad, `M11` annoyed. Her `Ju` sad and `Ja` annoyed too. The status line has a sixth number: 1 while Juniper is linked.
 
-## Chatbot
+## Chatbot (Claude, as Juniper)
 
-The phone page has a chat box. Replies come from Gemini through `api/chat.js` (a Vercel function), show on the round screen and set the mascot's mood.
+The phone page's chat box goes to Claude, not Gemini: phone → Bluetooth → board → USB → ClaudeVoice, which asks Claude (on your own Claude plan, no API key) and sends the reply back the same way. It's typed on the eyes and read out on the phone.
 
-Setup, once: in Vercel → this project → Settings → Environment Variables add
+- It needs the board plugged into the PC with ClaudeVoice running (the page says "Juniper linked").
+- The first time, tap **Show code**: a 6-digit code appears on the eyes (first 3 digits left, last 3 right) for 30 seconds. Type it in once; the phone keeps it. ClaudeVoice keeps the code in `desk_code.txt` (delete that file for a new code). Five wrong codes lock the chat for ten minutes.
+- Anything Juniper would need your yes for gets a no from the desk chat: ask on the PC or in the phone app for those.
+- Lines: `A` + code, `B` + up to 19 bytes of text, `E` send, `G` show the code (the board passes these on as `P` + the line). Replies come back on characteristic `…0005` (notify): `0` start, `+` + a piece, `1` end of a message, `2` done, `!code` / `!locked` / `!busy` / `!wait` / `!pc` refused.
 
-- `GEMINI_API_KEY` – free key from https://aistudio.google.com/apikey
-- `MASCOT_PASS` – any passcode; the phone page asks for it once
+`api/chat.js` (Gemini) is still there for the native apps' chat.
 
-then redeploy. The key stays on the server and never reaches the phone.
+## Wi-Fi (optional)
+
+The UNO R4 WiFi can't use Wi-Fi and Bluetooth at the same time, so in Wi-Fi mode the phone page can't connect; ClaudeVoice reaches the board without the cable instead.
+
+1. Copy `arduino_secrets.example.h` to `arduino_secrets.h` next to the sketch and fill in the network name and password. It's in `.gitignore`: never commit it.
+2. Upload. At start the eyes show the board's address (`192.168` | `.137.23`).
+3. ClaudeVoice finds it by itself on this PC's Mobile Hotspot (Windows Settings → Network → Mobile hotspot: addresses `192.168.137.x`). On another network, set `CLAUDE_VOICE_DESK_MASCOT_HOST` to the address shown.
+
+College Wi-Fi usually won't work: networks that ask for a username as well as a password (WPA2-Enterprise, eduroam) aren't supported by the board's Wi-Fi chip, and networks with a login web page (captive portal) can't be signed in from it. Use a phone hotspot, or the laptop's Mobile Hotspot sharing the college connection, instead. Some colleges also block devices from seeing each other on their network, which a hotspot avoids.
+
+Same lines as the cable, on TCP port 8766.
 
 ## Phone apps
 

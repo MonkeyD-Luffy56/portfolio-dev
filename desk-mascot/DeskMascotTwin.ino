@@ -10,6 +10,13 @@
     listening, asleep, her moods, and her replies typed as subtitles. The phone page keeps working at the
     same time over Bluetooth. Juniper lets go of the USB port while the Arduino IDE compiles, so Upload
     still works; close the IDE's Serial Monitor while she's linked (only one program can use the port).
+  CHAT WITH CLAUDE: the phone page's chat goes over Bluetooth to the board and on over USB to ClaudeVoice, so
+    Claude answers (on your own Claude plan; no API key). The page asks once for the 6-digit code ClaudeVoice
+    shows on the eyes, so nobody else in Bluetooth range can talk to her.
+  WI-FI (optional): put your network in arduino_secrets.h (see arduino_secrets.example.h) and the board joins it
+    instead of using Bluetooth (the R4 can't do both): ClaudeVoice then reaches it without the cable. Works with
+    a phone or laptop hotspot or a home network; not with college networks that need a username (WPA2-Enterprise,
+    eduroam) or a login web page. Its address shows on the eyes at start.
   Juniper's ways, with or without her: nosy (curious looks round between moods), excited to see you
     come back, thinking dots, a twinkle when something's exciting.
 
@@ -33,6 +40,14 @@
 #include <Adafruit_GC9A01A.h>
 #include <ArduinoBLE.h>
 #include <EEPROM.h>
+#include <WiFiS3.h>
+#if __has_include("arduino_secrets.h")
+#include "arduino_secrets.h"            // WIFI_NAME and WIFI_PASS, kept out of the sketch (and out of git)
+#endif
+#ifndef WIFI_NAME
+#define WIFI_NAME ""                    // empty: Bluetooth for the phone page, as before
+#define WIFI_PASS ""
+#endif
 
 const uint32_t SPI_HZ = 24000000;    // fastest the R4 can do; use 16000000 if you see speckles or stripes
 const bool FAST_SPI = true;          // false = old slower drawing, if the screens show garbage
@@ -43,7 +58,7 @@ const unsigned long BORED_AFTER = 300000;
 
 // mood numbers must match the phone page (HOT and COLD are unused); new ones go at the end
 enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED, LISTENING,
-            THINKING, TALKING, CURIOUS, EXCITED, NMOODS };
+            THINKING, TALKING, CURIOUS, EXCITED, SAD, ANNOYED, WINK, NMOODS };
 enum Mode { M_EYES, M_TIME, M_DATE, M_MSG, M_PIC };
 
 Adafruit_GC9A01A eyeL(10, 9, -1), eyeR(7, 9, -1);    // reset pin is handled by hand (shared)
@@ -59,6 +74,7 @@ BLEService svc("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001");
 BLECharacteristic cmdCh ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002", BLEWrite | BLEWriteWithoutResponse, 20);
 BLECharacteristic statCh("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003", BLERead | BLENotify, 32);
 BLECharacteristic imgCh ("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0004", BLEWrite | BLEWriteWithoutResponse, 180);
+BLECharacteristic chatCh("a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0005", BLERead | BLENotify, 20);   // Claude's replies
 
 uint16_t BLACK = 0, WHITE = 0xFFFF, PINK, MAIN, DIM, LIGHT;
 int imin(int a, int b) { return a < b ? a : b; }
@@ -105,7 +121,7 @@ Mood pickMood() {
   for (int m = 0; m < NMOODS; m++) if (now < until[m]) special = true;
   if (wasSpecial && !special) { cycleMood = NORMAL; cycleUntil = now + random(4000, 7000); }
   wasSpecial = special;
-  const Mood first[] = {LOVE, SURPRISED, DIZZY, SCARED, CONFUSED, LISTENING, TALKING, EXCITED, CURIOUS, THINKING};
+  const Mood first[] = {LOVE, SURPRISED, DIZZY, SCARED, WINK, CONFUSED, LISTENING, TALKING, EXCITED, SAD, ANNOYED, CURIOUS, THINKING};
   for (Mood m : first) if (on(m)) return m;
   if (h < 6) {                                         // night: short naps
     if (napping && now > napUntil) { napping = false; nextNap = now + random(40000, 90000); }
@@ -128,13 +144,13 @@ Mood pickMood() {
 // Each frame: work out every eye's shape once (eyeGeom), then draw and send only the rows that
 // changed (the eye plus where it was last frame) in 34-row strips, straight to the screen.
 float T, dt, lookX, lookY, blink, pulse, curW[2] = {100, 100}, curH[2] = {120, 120}, curOY[2];
-float phoneLX, phoneLY;
+float phoneLX, phoneLY, velW[2], velH[2], sacX, sacY;   // spring speeds; tiny quick eye darts
 unsigned long phoneLookAt = 0;
 uint8_t eR, eG, eB;
 uint16_t eyeCol(float k) { k = k > 1 ? 1 : k; return c565(eR * k, eG * k, eB * k); }
 float ease(float rate) { return 1 - exp(-rate * dt); }      // smooth glide, same speed at any frame rate
 
-struct Eye { int cx, cy, w, h, top, bot; float shut; bool full; };
+struct Eye { int cx, cy, w, h, top, bot; float shut; bool full, arc, blush; };
 Eye ey[2];
 int lastTop[2] = {0, 0}, lastBot[2] = {RH, RH};
 
@@ -142,37 +158,50 @@ int lastTop[2] = {0, 0}, lastBot[2] = {RH, RH};
 void rr(int x, int y, int w, int h, int r, uint16_t c) { band.fillRoundRect(x, y - bandY, w, h, r, c); }
 void rect(int x, int y, int w, int h, uint16_t c)       { band.fillRect(x, y - bandY, w, h, c); }
 void circ(int x, int y, int r, uint16_t c)              { band.fillCircle(x, y - bandY, r, c); }
+void tri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) { band.fillTriangle(x0, y0 - bandY, x1, y1 - bandY, x2, y2 - bandY, c); }
 
 void eyeGeom(int s) {
   float tw = 100, th = 120, toy = 0, shut = 0;
   int ox = 0, oy = 0, jit = 0, bob = 0;
+  bool arc = false, blush = false;                     // arc: a closed happy eye, like Juniper's ^ ^
   switch (mood) {
-    case NORMAL:    ox = lookX; oy = lookY; shut = blink; break;
-    case HAPPY:     tw = 116; th = 40; ox = lookX; bob = 9 * sin(T * 10); break;
+    case NORMAL:    ox = lookX + sacX; oy = lookY + sacY; shut = blink; break;
+    case HAPPY:     tw = 112; th = 64; ox = lookX; bob = 7 * sin(T * 10); arc = blush = true; break;
     case SURPRISED: tw = 120; th = 150; break;
     case SCARED:    tw = 80; th = 100; jit = ((int)(T * 30)) % 2 ? 3 : -3; break;
     case SLEEPY:    tw = 104; shut = 0.55 + 0.1 * sin(T * 1.5); break;
     case BORED:     tw = 108; ox = lookX / 2; shut = 0.45 + 0.55 * blink; break;
     case CONFUSED:  ox = lookX / 2; shut = blink; if (s) { th = 40; toy = -26; } break;
     case HIDING:    th = 8; break;
-    case LISTENING: tw = 108; th = 124 + voiceLevel * 3; ox = lookX; oy = lookY - voiceLevel * 2; shut = blink / 2; break;
+    case LISTENING: tw = 108; th = 124 + voiceLevel * 3; ox = lookX + sacX; oy = lookY - voiceLevel * 2; shut = blink / 2; break;
     // Juniper's faces
     case THINKING:  tw = 96; th = s ? 104 : 92; ox = 20 + 5 * sin(T * 1.3); oy = -14; shut = 0.18; break;  // up and away, mulling
     case TALKING: { float lv = millis() - talkAt < 400 ? talkLevel : 2 + 2 * sin(T * 9);   // her voice, or a chatty bounce
-                    tw = 110 - lv; th = 100 + lv * 4; ox = lookX; oy = lookY - lv; shut = blink / 2; break; }
+                    tw = 110 - lv; th = 100 + lv * 4; ox = lookX + sacX; oy = lookY - lv; shut = blink / 2; break; }
     case CURIOUS:   tw = s ? 100 : 112; th = s ? 86 : 132; ox = 22 * sin(T * 2.2); oy = s ? 8 : -6;     // one brow up, nosy look round
                     shut = s ? 0.12 : blink; break;
-    case EXCITED:   tw = 114; th = 136; ox = lookX; bob = -(int)fabs(9 * sin(T * 13)); break;           // wide and bouncing
+    case EXCITED:   tw = 114; th = 136; ox = lookX; bob = -(int)fabs(9 * sin(T * 13)); blush = true; break; // wide and bouncing
+    case SAD:       tw = 100; th = 92; ox = lookX / 3; oy = 16 + 2 * sin(T * 1.2); shut = blink; break;     // droopy, looking down
+    case ANNOYED:   tw = 108; th = 78; ox = lookX / 2; oy = 4; break;                                        // brows down, a flat look
+    case WINK:      tw = s ? 112 : 104; th = s ? 64 : 120; ox = lookX; arc = s; blush = true; break;       // a wink, the right eye
     default: break;
   }
+  if (!arc && mood != SURPRISED && mood != SCARED) th += (s ? 1 : -1) * lookX * 0.35;   // the eye on the side she looks at grows
+  if (shut > 0.2) tw += 10 * shut;                                                       // squash as the lid comes down
+  // springy, like Juniper's rig: a new shape overshoots a little and settles
+  for (float left = dt; left > 0.0001; left -= 0.02) {                                   // small steps keep it steady
+    float h = left < 0.02 ? left : 0.02;
+    velW[s] += ((tw - curW[s]) * 170 - velW[s] * 15) * h; curW[s] += velW[s] * h;
+    velH[s] += ((th - curH[s]) * 170 - velH[s] * 15) * h; curH[s] += velH[s] * h;
+  }
   float k = ease(11);
-  curW[s] += (tw - curW[s]) * k; curH[s] += (th - curH[s]) * k; curOY[s] += (toy - curOY[s]) * k;
+  curOY[s] += (toy - curOY[s]) * k;
   Eye &e = ey[s];
   e.cx = RW / 2 + ox + jit; e.cy = RH / 2 + oy + (int)curOY[s] + bob;
-  e.w = curW[s]; e.h = imax(8, curH[s]); e.shut = shut;
+  e.w = imax(20, curW[s]); e.h = imax(8, curH[s]); e.shut = shut; e.arc = arc; e.blush = blush;
   e.full = mood == LOVE || mood == DIZZY;
   e.top = e.full ? 0 : imax(0, e.cy - e.h / 2 - 8);
-  e.bot = e.full ? RH : imin(RH, e.cy + e.h / 2 + 8);
+  e.bot = e.full ? RH : imin(RH, e.cy + e.h / 2 + (blush ? 26 : 8));
   if (s == 1 && (mood == SLEEPY || mood == CONFUSED || mood == THINKING)) e.top = 0;      // room for the z / ? / dots
 }
 
@@ -185,13 +214,28 @@ void bigEye(int side) {                 // (takes a number, not an Eye: the Ardu
     if (sy >= bandY - 2 && sy < bandY + BAND) rect(x + 5, sy, w - 10, 2, eyeCol(0.62));
   int shY = y + (int)fmod(T * 70, h + 40) - 20;                                        // shimmer
   if (h > 30 && shY > y + 4 && shY < y + h - 6) rect(x + 8, shY, w - 16, 3, LIGHT);
+  if (h > 50 && !e.arc) {                                                              // her shine: a pixel glint that moves with the look
+    int gx = x + w / 5 + (int)(lookX * 0.25), gy = y + (mood == SAD || mood == ANNOYED ? h / 2 : h / 6) + (int)(lookY * 0.25);
+    rr(gx, gy, 12, 12, 2, WHITE); rr(gx + 15, gy + 15, 5, 5, 1, LIGHT);
+  }
   if (mood == EXCITED && h > 60) {                                                     // twinkle
     int sx = x + w / 4, sy = y + h / 4, k = 7 + (int)(4 * fabs(sin(T * 6 + side)));
     rect(sx - k, sy - 1, 2 * k + 1, 3, WHITE); rect(sx - 1, sy - k, 3, 2 * k + 1, WHITE); circ(sx, sy, 3, WHITE);
   }
+  if (e.arc) {                                                                         // closed and happy: an arch
+    rr(x + 13, y + h * 4 / 10, w - 26, h, imax(4, r - 10), BLACK);
+    rect(x - 8, y + h * 3 / 4, w + 16, h, BLACK);
+  }
+  int xin = side ? x - 7 : x + w + 7, xout = side ? x + w + 7 : x - 7;              // inner corner is towards the nose
+  if (mood == SAD)     tri(xin, y - 8, xout, y - 8, xout, y + h * 45 / 100, BLACK);  // outer corners droop
+  if (mood == ANNOYED) tri(xout, y - 8, xin, y - 8, xin, y + h * 45 / 100, BLACK);   // brows slant down to the nose
   if (e.shut > 0.01) {                                                                 // eyelid
     rect(0, 0, RW, y - 6 + (int)(e.shut * (h + 14)), BLACK);
     if (e.shut > 0.85) rr(x, e.cy + h / 2 - 6, w, 6, 3, eyeCol(0.8));
+  }
+  if (e.blush) {                                                                       // pink cheeks under the outer corners
+    int cy = y + (e.arc ? h * 3 / 4 + 6 : h + 10), cx = side ? x + w - 30 : x + 2;
+    rr(cx, cy, 28, 12, 6, c565(200, 60, 110));
   }
 }
 
@@ -251,6 +295,8 @@ void renderEyes() {
   if (now - phoneLookAt < 1500) { tx = phoneLX * 2; ty = phoneLY * 2; }
   float k = ease(8);
   lookX += (tx - lookX) * k; lookY += (ty - lookY) * k;
+  static unsigned long nextDart = 0;                                  // tiny quick darts, so the stare is never dead still
+  if (now >= nextDart) { sacX = random(-3, 4); sacY = random(-2, 3); nextDart = now + random(400, 1600); }
   if (now >= nextBlink) { blinkAt = now; dbl = random(100) < 15; nextBlink = now + random(2000, 6000); }
   unsigned long b = now - blinkAt;
   blink = b < 180 ? sin(b / 180.0 * PI) : (dbl && b >= 240 && b < 420) ? sin((b - 240) / 180.0 * PI) : 0;
@@ -267,7 +313,7 @@ void renderEyes() {
   drawSubtitle();
   static int frames = 0; static unsigned long fpsAt = 0;         // frame rate in the Serial Monitor
   frames++;
-  if (now - fpsAt >= 2000) { Serial.print("fps: "); Serial.println(frames * 1000.0 / (now - fpsAt), 1); frames = 0; fpsAt = now; }
+  if (now - fpsAt >= 2000) { char f[16]; snprintf(f, sizeof(f), "fps: %.1f", frames * 1000.0 / (now - fpsAt)); toPC(f); frames = 0; fpsAt = now; }
 }
 
 // ---------------- subtitles (chat replies, typed under the right eye) ----------------
@@ -307,7 +353,7 @@ void drawSubtitle() {
 Mode mode = M_EYES;
 unsigned long infoUntil = 0;
 int lastShown = -1;
-char msg[16];
+char msg[16], msg2[16];                 // msg2: a different message for the right eye (the Wi-Fi address)
 const char *MON[12] = {"JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"};
 void text(int s, const char *t, int y, int size, uint16_t c) {
   scr[s]->setTextSize(size); scr[s]->setTextColor(c, BLACK);
@@ -316,7 +362,9 @@ void text(int s, const char *t, int y, int size, uint16_t c) {
 void clearBoth() { scr[0]->fillScreen(BLACK); scr[1]->fillScreen(BLACK); }
 void toEyes() { mode = M_EYES; clearBoth(); subDrawn = 0; for (int s = 0; s < 2; s++) { lastTop[s] = 0; lastBot[s] = RH; } }
 void show(Mode m, unsigned long ms) { mode = m; infoUntil = millis() + ms; lastShown = -1; clearBoth(); }
-void flashMsg(const char *s, unsigned long ms) { strncpy(msg, s, 15); msg[15] = 0; show(M_MSG, ms); }
+void flashMsg(const char *s, unsigned long ms, const char *right = "") {
+  strncpy(msg, s, 15); msg[15] = 0; strncpy(msg2, right, 15); msg2[15] = 0; show(M_MSG, ms);
+}
 
 void drawInfo() {
   RTCTime t; RTC.getTime(t);
@@ -335,7 +383,7 @@ void drawInfo() {
     sprintf(b, "%d", t.getDayOfMonth()); text(0, b, 85, 9, MAIN);
     text(1, MON[Month2int(t.getMonth()) - 1], 95, 6, MAIN);
   }
-  if (mode == M_MSG) text(0, msg, 108, 3, MAIN), text(1, msg, 108, 3, MAIN);
+  if (mode == M_MSG) text(0, msg, 108, 3, MAIN), text(1, msg2[0] ? msg2 : msg, 108, 3, MAIN);
 }
 
 // ---------------- pictures (same picture on both eyes) ----------------
@@ -374,7 +422,9 @@ void picDrain() {
 // ---------------- phone commands ----------------
 // T clock  M mood  C colour  L look  S shake  N noise  P pet  V voice  F face
 // X/W/Y chat subtitle  I/K picture  D0 show time  D1 show date  J Juniper (see fromJuniper)
-// The same commands also come from Juniper over USB, one per line (pictures only over Bluetooth).
+// A/B/E chat for Claude (A + the code, B + text, E send), G show the code: passed on to ClaudeVoice
+// R from ClaudeVoice: a piece of Claude's reply, passed on to the phone
+// The same commands also come from Juniper over USB (or Wi-Fi), one per line (pictures only over Bluetooth).
 const int QN = 16;
 char q[QN][21];
 volatile int qHead = 0, qTail = 0;
@@ -399,25 +449,38 @@ void onImg(BLEDevice, BLECharacteristic ch) {
 void onJoin(BLEDevice) { joined = true; }
 void onLeave(BLEDevice) { phoneLeft = true; }
 
-// Juniper's USB lines are put in the same queue as the phone's commands
-char serBuf[21];
-int serN = 0;
-void readSerial() {
-  for (int i = 0; i < 64 && Serial.available() > 0; i++) {
-    char ch = Serial.read();
-    if (ch != '\n' && ch != '\r') { if (serN < 20) serBuf[serN++] = ch; continue; }
-    if (!serN) continue;
-    serBuf[serN] = 0; serN = 0;
-    if (serBuf[0] == 'I') continue;                    // pictures only come over Bluetooth
+// Wi-Fi mode: ClaudeVoice connects to this port instead of using the cable
+const bool wifiMode = WIFI_NAME[0] != 0;
+WiFiServer tcp(8766);
+WiFiClient pc;
+bool wifiUp = false;
+
+// a line to ClaudeVoice, over USB and Wi-Fi
+void toPC(const char *s) {
+  Serial.println(s);
+  if (wifiUp && pc && pc.connected()) pc.println(s);
+}
+
+// Juniper's lines (USB or Wi-Fi) are put in the same queue as the phone's commands
+char usbBuf[21], netBuf[21];             // (plain arrays: the Arduino IDE trips over struct parameters)
+int usbN = 0, netN = 0;
+void readLines(Stream &in, char *buf, int &n) {
+  for (int i = 0; i < 256 && in.available() > 0; i++) {
+    char ch = in.read();
+    if (ch != '\n' && ch != '\r') { if (n < 20) buf[n++] = ch; continue; }
+    if (!n) continue;
+    buf[n] = 0; n = 0;
+    if (strchr("IABEG", buf[0])) continue;             // pictures and phone chat only come over Bluetooth
     int nx = (qHead + 1) % QN;
-    if (nx != qTail) { memcpy(q[qHead], serBuf, 21); qHead = nx; }
+    if (nx != qTail) { memcpy(q[qHead], buf, 21); qHead = nx; }
   }
 }
 
 // J + one letter, from Juniper. Lasting states (she repeats them every few seconds, so they end
 // by themselves if she's closed or the cable comes out): t thinking, s0-s9 talking with her voice level,
 // n listening, z asleep, i none of those.  Moods: h happy, e excited, c curious, w surprised,
-// q confused, v love, f nervous, d dizzy.  ? asks who this is, 0 means she's closing.
+// q confused, v love, f nervous, d dizzy, u sad, a annoyed.  k + digits shows the chat code.
+// ? asks who this is, 0 means she's closing.
 void junClear() {                       // end the lasting state she set (not moods the phone set)
   if (junHeld == 't') until[THINKING] = 0;
   if (junHeld == 's') until[TALKING] = 0;
@@ -428,7 +491,8 @@ void junClear() {                       // end the lasting state she set (not mo
 void fromJuniper(const char *c) {
   unsigned long now = millis();
   char k = c[1];
-  if (k == '?') { Serial.println("DESKMASCOT JUNIPER 1"); return; }
+  if (k == '?') { toPC("DESKMASCOT JUNIPER 2"); return; }
+  if (k == 'k') { char a[4] = {0}; strncpy(a, c + 2, 3); flashMsg(a, 30000, c + 5); return; }   // 123 456, one half each eye
   if (k == '0') { juniperAt = 0; junClear(); return; }
   bool fresh = !juniperLinked(), same = k == junHeld;
   juniperAt = now;
@@ -447,6 +511,8 @@ void fromJuniper(const char *c) {
     case 'v': hold(LOVE, 3000); break;
     case 'f': hold(SCARED, 2500); break;
     case 'd': hold(DIZZY, 2500); break;
+    case 'u': hold(SAD, 4000); break;
+    case 'a': hold(ANNOYED, 3000); break;
   }
   if (k && strchr("tsnz", k)) junHeld = k;
   if (!same && k != 'z' && k != 'i' && !fresh) interact();   // her doings wake it up; her falling asleep doesn't
@@ -456,14 +522,14 @@ void fromJuniper(const char *c) {
 void handle(const char *c) {
   unsigned long now = millis();
   int v = atoi(c + 1);
-  const Mood PICK[10] = {NORMAL, HAPPY, LOVE, SURPRISED, DIZZY, SLEEPY, CONFUSED, CURIOUS, THINKING, EXCITED};
+  const Mood PICK[12] = {NORMAL, HAPPY, LOVE, SURPRISED, DIZZY, SLEEPY, CONFUSED, CURIOUS, THINKING, EXCITED, SAD, ANNOYED};
   switch (c[0]) {
     case 'T': { unsigned long e = strtoul(c + 1, 0, 10); if (e > 1700000000UL) { RTCTime t((time_t)e); RTC.setTime(t); } break; }
     case 'M':
       if (mode != M_EYES && mode != M_PIC) { toEyes(); }
       interact();
       for (int m = 0; m < NMOODS; m++) until[m] = 0;
-      if (v > 0 && v < 10) hold(PICK[v], v == 1 ? 5000 : v == 5 ? 6000 : v == 6 || v == 7 ? 4000 : v == 8 ? 5000 : 3000);
+      if (v > 0 && v < 12) hold(PICK[v], v == 1 ? 5000 : v == 5 ? 6000 : v == 6 || v == 7 ? 4000 : v == 8 ? 5000 : 3000);
       else { cycleMood = NORMAL; cycleUntil = now + random(4000, 7000); }
       break;
     case 'C': if (v >= 0 && v < 5 && v != theme) { setTheme(v); saveAt = now + 3000; if (mode == M_EYES) flashMsg(THEME[v], 1000); } break;
@@ -473,7 +539,7 @@ void handle(const char *c) {
     case 'S': if (!on(DIZZY)) { interact(); hold(DIZZY, 2500); } break;
     case 'N': if (!cdNoise || now - cdNoise > 10000) { cdNoise = now; interact(); hold(SURPRISED, 2500); } break;
     case 'P': if (mode != M_EYES && mode != M_PIC) { toEyes(); }
-              interact(); hold(HAPPY, 3000); break;
+              interact(); hold(WINK, 700); hold(HAPPY, 3000); break;      // a wink, then happy
     case 'V':
       if (v > 0) { if (!on(LISTENING)) { talkStart = now; interact(); } voiceLevel = imin(v, 9); hold(LISTENING, 700); }
       else if (on(LISTENING)) { until[LISTENING] = 0; voiceLevel = 0; if (now - talkStart > 1500) hold(HAPPY, 1500); }
@@ -490,6 +556,11 @@ void handle(const char *c) {
     case 'K': if (mode == M_PIC) toEyes(); break;
     case 'D': show(v ? M_DATE : M_TIME, 4000); break;
     case 'J': fromJuniper(c); break;
+    case 'A': case 'B': case 'E': case 'G':            // the phone's chat, on to ClaudeVoice (P marks it as the phone's)
+      { char out[23] = "P"; strncat(out, c, 21); toPC(out); }
+      if (c[0] == 'E' && !juniperLinked() && bleOk) chatCh.writeValue("!pc");   // nobody there to answer
+      break;
+    case 'R': if (bleOk && BLE.connected()) chatCh.writeValue((const uint8_t *)(c + 1), strlen(c + 1)); break;
   }
 }
 
@@ -525,10 +596,27 @@ void setup() {
   RTC.begin();
   setUploadTime();
 
+  if (wifiMode) {                                      // Wi-Fi instead of Bluetooth
+    clearBoth(); text(0, "wi-fi", 110, 3, MAIN); text(1, "...", 110, 3, MAIN);
+    if (WiFi.begin(WIFI_NAME, WIFI_PASS) == WL_CONNECTED) {
+      for (int i = 0; i < 40 && WiFi.localIP() == IPAddress(0, 0, 0, 0); i++) delay(100);
+      tcp.begin(); wifiUp = true;
+    }
+  }
+  if (wifiUp) {
+    char ip[20], a[16], b[16];                         // show its address: 192.168 | .137.23
+    IPAddress me = WiFi.localIP();
+    snprintf(ip, sizeof(ip), "%d.%d.%d.%d", me[0], me[1], me[2], me[3]);
+    snprintf(a, sizeof(a), "%d.%d", me[0], me[1]); snprintf(b, sizeof(b), ".%d.%d", me[2], me[3]);
+    Serial.print("wifi: "); Serial.println(ip);
+    lastInteract = millis(); toEyes(); flashMsg(a, 8000, b);
+    return;
+  }
+  if (wifiMode) { clearBoth(); text(0, "no", 110, 3, MAIN); text(1, "wi-fi", 110, 3, MAIN); delay(2000); }
   if (BLE.begin()) {
     BLE.setLocalName("DeskMascot"); BLE.setDeviceName("DeskMascot");
     BLE.setAdvertisedService(svc);
-    svc.addCharacteristic(cmdCh); svc.addCharacteristic(statCh); svc.addCharacteristic(imgCh);
+    svc.addCharacteristic(cmdCh); svc.addCharacteristic(statCh); svc.addCharacteristic(imgCh); svc.addCharacteristic(chatCh);
     BLE.addService(svc);
     BLE.setEventHandler(BLEConnected, onJoin); BLE.setEventHandler(BLEDisconnected, onLeave);
     cmdCh.setEventHandler(BLEWritten, onCmd); imgCh.setEventHandler(BLEWritten, onImg);
@@ -542,7 +630,14 @@ void setup() {
 void loop() {
   unsigned long now = millis();
   if (bleOk) BLE.poll();
-  readSerial();                                                        // Juniper, over USB
+  readLines(Serial, usbBuf, usbN);                                            // Juniper, over USB
+  if (wifiUp) {                                                        // ... or over Wi-Fi
+    WiFiClient c = tcp.accept();
+    if (c) pc = c;
+    if (pc && pc.connected()) readLines(pc, netBuf, netN);
+    static unsigned long checked = 0;
+    if (now - checked > 60000) { checked = now; if (WiFi.status() != WL_CONNECTED) { WiFi.begin(WIFI_NAME, WIFI_PASS); tcp.begin(); } }
+  }
   while (qTail != qHead) { char c[21]; memcpy(c, q[qTail], 21); qTail = (qTail + 1) % QN; handle(c); }
   if (bleOk) {
     if (joined) { joined = false; interact(); hold(HAPPY, 3000); flashMsg("PHONE", 1200); }
