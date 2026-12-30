@@ -48,6 +48,9 @@
 #define WIFI_NAME ""                    // empty: Bluetooth for the phone page, as before
 #define WIFI_PASS ""
 #endif
+#ifndef USE_WIFI
+#define USE_WIFI 1                      // in arduino_secrets.h: 0 = Bluetooth (phone page) even with a network set
+#endif
 
 const uint32_t SPI_HZ = 24000000;    // fastest the R4 can do; use 16000000 if you see speckles or stripes
 const bool FAST_SPI = true;          // false = old slower drawing, if the screens show garbage
@@ -450,7 +453,7 @@ void onJoin(BLEDevice) { joined = true; }
 void onLeave(BLEDevice) { phoneLeft = true; }
 
 // Wi-Fi mode: ClaudeVoice connects to this port instead of using the cable
-const bool wifiMode = WIFI_NAME[0] != 0;
+const bool wifiMode = USE_WIFI && WIFI_NAME[0] != 0;
 WiFiServer tcp(8766);
 WiFiClient pc;
 bool wifiUp = false;
@@ -559,6 +562,7 @@ void handle(const char *c) {
     case 'A': case 'B': case 'E': case 'G':            // the phone's chat, on to ClaudeVoice (P marks it as the phone's)
       { char out[23] = "P"; strncat(out, c, 21); toPC(out); }
       if (c[0] == 'E' && !juniperLinked() && bleOk) chatCh.writeValue("!pc");   // nobody there to answer
+      if (c[0] == 'G' && !juniperLinked()) flashMsg("NO PC", 3000);              // the code lives on the PC
       break;
     case 'R': if (bleOk && BLE.connected()) chatCh.writeValue((const uint8_t *)(c + 1), strlen(c + 1)); break;
   }

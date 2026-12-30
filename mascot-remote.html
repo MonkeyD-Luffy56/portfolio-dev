@@ -80,8 +80,9 @@ button:disabled{opacity:.4}
 <h2>Chat with it</h2>
 <div class="chat">
   <div class="log" id="log"><p class="hint">Claude answers as Juniper, through the PC running ClaudeVoice: connect over Bluetooth, with the mascot plugged into the PC.</p></div>
-  <form class="ask" id="passForm" hidden><input id="passIn" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code from its eyes" autocomplete="off"><button type="button" id="showCode">Show code</button><button>Save</button></form>
+  <form class="ask" id="passForm" hidden><input id="passIn" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code from its eyes" autocomplete="off"><button>Save</button></form>
   <form class="ask" id="askForm"><input id="askIn" placeholder="Talk to Juniper…" autocomplete="off" maxlength="300"><button id="askBtn">Send</button></form>
+  <div class="ask"><button type="button" id="showCode">Show code</button><button type="button" id="resetChat">Reset</button></div>
   <div class="opts"><span>Read replies out loud</span><button class="sw" id="tSpeak" role="switch" aria-checked="true" aria-label="Read replies out loud"></button></div>
 </div>
 
@@ -431,8 +432,18 @@ function ask(text){
 $('askForm').addEventListener('submit',e=>{e.preventDefault();const t=$('askIn').value.trim();if(t)ask(t)});
 $('passForm').addEventListener('submit',e=>{e.preventDefault();const v=$('passIn').value.trim();if(!/^\d{6}$/.test(v)){bubble('err','The code is 6 digits.');return}
   pass=v;try{localStorage.setItem('deskCode',pass)}catch(e){}$('passForm').hidden=true;$('passIn').value='';bubble('hint','Code saved on this phone.')});
-$('showCode').addEventListener('click',()=>{if(!cmd||!juniper){bubble('err','Connect, with ClaudeVoice linked, to see the code.');return}
+$('showCode').addEventListener('click',()=>{if(!cmd){bubble('err','Connect to the mascot first (Bluetooth, at the top).');return}
+  if(!juniper){sendRaw(new TextEncoder().encode('G'));bubble('err','ClaudeVoice isn\'t linked (the eyes say NO PC): plug the mascot into the PC by USB and start ClaudeVoice.');return}
   sendRaw(new TextEncoder().encode('G'));bubble('hint','The code is on its eyes for 30 seconds (first 3 digits left, last 3 right).')});
+$('resetChat').addEventListener('click',()=>{
+  if(!confirm('Reset clears the saved code, the chat and anything this page keeps on this phone, and makes a new code (shown on the eyes).'))return;
+  pass='';chatDone();if(window.speechSynthesis)speechSynthesis.cancel();
+  try{localStorage.removeItem('deskCode');localStorage.removeItem('mascotPass')}catch(e){}   // also the old Gemini passcode
+  try{sessionStorage.clear()}catch(e){}
+  $('log').innerHTML='';$('sub').textContent='';$('passIn').value='';$('passForm').hidden=false;
+  if(cmd&&juniper){sendRaw(new TextEncoder().encode('G1'));bubble('hint','Reset. A new code is on its eyes for 30 seconds (first 3 digits left, last 3 right): type it in above.')}
+  else bubble('hint','Cleared. For a new code, connect with ClaudeVoice linked and tap Reset again.');
+});
 $('tSpeak').addEventListener('click',()=>{speakOn=!speakOn;$('tSpeak').setAttribute('aria-checked',String(speakOn));if(!speakOn&&window.speechSynthesis)speechSynthesis.cancel()});
 if(!pass)$('passForm').hidden=false;
 
