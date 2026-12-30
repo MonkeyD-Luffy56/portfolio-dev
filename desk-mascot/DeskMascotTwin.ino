@@ -54,7 +54,7 @@
 
 const uint32_t SPI_HZ = 24000000;    // fastest the R4 can do; use 16000000 if you see speckles or stripes
 const bool FAST_SPI = true;          // false = old slower drawing, if the screens show garbage
-const int FRAME_MS = 33;             // 30 fps when it can (only what changed is redrawn)
+const int FRAME_MS = 25;             // up to 40 fps (only what changed is redrawn; usually 16-21 ms a frame)
 const int ROT_L = 1, ROT_R = 3;      // screens are mounted facing opposite ways (headers outward)
                                       // 0 normal, 1 = 90, 2 = 180, 3 = 270 degrees; swap 1 and 3 if both are upside down
 const unsigned long BORED_AFTER = 300000;
@@ -71,7 +71,7 @@ const int RST_PIN = 8;
 
 // each screen is drawn in full-width strips through this small buffer (a whole screen won't fit in RAM),
 // and only the rows and columns that changed: the eyes, Juniper and the cursor all go into the same strip
-const int RW = 160, RH = 170, RX = 40, RY = 30, SW = 240, BAND = 16;
+const int RW = 160, RH = 170, RX = 40, RY = 30, SW = 240, BAND = 8;
 GFXcanvas16 band(SW, BAND);
 int bandY = 0;                        // which strip is being drawn (screen rows)
 int gox = RX, goy = RY, gsh = 0;      // where the eye being drawn sits; gsh 1 = half size (both eyes on one screen)
@@ -155,20 +155,67 @@ float phoneLX, phoneLY, velW[2], velH[2], sacX, sacY;   // spring speeds; tiny q
 unsigned long phoneLookAt = 0;
 uint8_t eR, eG, eB;
 uint16_t eyeCol(float k) { k = k > 1 ? 1 : k; return c565(eR * k, eG * k, eB * k); }
-float ease(float rate) { return 1 - exp(-rate * dt); }      // smooth glide, same speed at any frame rate
+float ease(float rate) { return 1 - expf(-rate * dt); }      // smooth glide, same speed at any frame rate
 
 struct Eye { int cx, cy, w, h, top, bot; float shut; bool full, arc, blush; };
 Eye ey[2];
-int lastTop[2] = {0, 0}, lastBot[2] = {RH, RH};
+int lastTop[2] = {0, 0}, lastBot[2] = {RH, RH}, lastL[2] = {0, 0}, lastR[2] = {RW, RW};
+unsigned long tDraw = 0, tPush = 0, tGeom = 0, tHash = 0, pxSent = 0, tEye = 0, tOv = 0, tSub = 0;   // time spent drawing and sending to the screens (shown with the frame rate)
 
 // all coordinates are in the 160x170 eye area; gox/goy/gsh put it on the screen, bandY into the current strip
 int GX(int x) { return gox + (x >> gsh); }
 int GY(int y) { return goy + (y >> gsh) - bandY; }
 int GL(int l) { return imax(1, l >> gsh); }
-void rr(int x, int y, int w, int h, int r, uint16_t c) { band.fillRoundRect(GX(x), GY(y), GL(w), GL(h), r >> gsh, c); }
-void rect(int x, int y, int w, int h, uint16_t c)       { band.fillRect(GX(x), GY(y), GL(w), GL(h), c); }
-void circ(int x, int y, int r, uint16_t c)              { band.fillCircle(GX(x), GY(y), GL(r), c); }
-void tri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) { band.fillTriangle(GX(x0), GY(y0), GX(x1), GY(y1), GX(x2), GY(y2), c); }
+// fast fills straight into the strip, a row at a time (the graphics library goes a column at a time, far slower)
+void hspan(int y, int xa, int xb, uint16_t c) {                      // strip row y, columns xa..xb-1
+  if (y < 0 || y >= BAND) return;
+  if (xa < 0) xa = 0;
+  if (xb > SW) xb = SW;
+  if (xa >= xb) return;
+  uint16_t *p = band.getBuffer() + y * SW + xa, *e = p + (xb - xa);
+  if (((uintptr_t)p & 2) && p < e) *p++ = c;
+  uint32_t cc = c | ((uint32_t)c << 16), *q = (uint32_t *)p, *qe = (uint32_t *)((uintptr_t)e & ~(uintptr_t)3);
+  while (q < qe) *q++ = cc;
+  if ((uint16_t *)q < e) *(uint16_t *)q = c;
+}
+void fRect(int x, int y, int w, int h, uint16_t c) {
+  for (int r = imax(0, y), b = imin(BAND, y + h); r < b; r++) hspan(r, x, x + w, c);
+}
+void fRound(int x, int y, int w, int h, int r, uint16_t c) {
+  if (w <= 0 || h <= 0) return;
+  r = imax(0, imin(r, imin(w, h) / 2));
+  for (int yy = imax(0, y), b = imin(BAND, y + h); yy < b; yy++) {
+    int i = yy - y, d = 0;
+    float dy = i < r ? r - i - 0.5f : (i >= h - r ? i - (h - r) + 0.5f : 0);
+    if (dy > 0) d = r - (int)(sqrtf(fmaxf(0, r * r - dy * dy)) + 0.5f);
+    hspan(yy, x + d, x + w - d, c);
+  }
+}
+void fCircle(int cx, int cy, int r, uint16_t c) {
+  for (int yy = imax(0, cy - r), b = imin(BAND - 1, cy + r); yy <= b; yy++) {
+    int dy = yy - cy, half = (int)(sqrtf((float)(r * r - dy * dy)) + 0.5f);
+    hspan(yy, cx - half, cx + half + 1, c);
+  }
+}
+void fTri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
+  int xs[3] = {x0, x1, x2}, ys[3] = {y0, y1, y2};
+  int top = imax(0, imin(y0, imin(y1, y2))), bot = imin(BAND - 1, imax(y0, imax(y1, y2)));
+  for (int yy = top; yy <= bot; yy++) {
+    float lo = 1e9, hi = -1e9;
+    for (int k = 0; k < 3; k++) {
+      int a = k, b = (k + 1) % 3;
+      if ((yy < ys[a] && yy < ys[b]) || (yy > ys[a] && yy > ys[b])) continue;
+      if (ys[a] == ys[b]) { lo = fminf(lo, imin(xs[a], xs[b])); hi = fmaxf(hi, imax(xs[a], xs[b])); continue; }
+      float x = xs[a] + (float)(yy - ys[a]) * (xs[b] - xs[a]) / (ys[b] - ys[a]);
+      lo = fminf(lo, x); hi = fmaxf(hi, x);
+    }
+    if (hi >= lo) hspan(yy, (int)(lo + 0.5f), (int)(hi + 0.5f) + 1, c);
+  }
+}
+void rr(int x, int y, int w, int h, int r, uint16_t c) { fRound(GX(x), GY(y), GL(w), GL(h), r >> gsh, c); }
+void rect(int x, int y, int w, int h, uint16_t c)       { fRect(GX(x), GY(y), GL(w), GL(h), c); }
+void circ(int x, int y, int r, uint16_t c)              { fCircle(GX(x), GY(y), GL(r), c); }
+void tri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) { fTri(GX(x0), GY(y0), GX(x1), GY(y1), GX(x2), GY(y2), c); }
 
 void eyeGeom(int s) {
   float tw = 100, th = 120, toy = 0, shut = 0;
@@ -176,31 +223,31 @@ void eyeGeom(int s) {
   bool arc = false, blush = false;                     // arc: a closed happy eye, like Juniper's ^ ^
   switch (mood) {
     case NORMAL:    ox = lookX + sacX; oy = lookY + sacY; shut = blink; break;
-    case HAPPY:     tw = 112; th = 64; ox = lookX; bob = 7 * sin(T * 10); arc = blush = true; break;
+    case HAPPY:     tw = 112; th = 64; ox = lookX; bob = 7 * sinf(T * 10); arc = blush = true; break;
     case SURPRISED: tw = 120; th = 150; break;
     case SCARED:    tw = 80; th = 100; jit = ((int)(T * 30)) % 2 ? 3 : -3; break;
-    case SLEEPY:    tw = 104; shut = 0.55 + 0.1 * sin(T * 1.5); break;
-    case BORED:     tw = 108; ox = lookX / 2; shut = 0.45 + 0.55 * blink; break;
+    case SLEEPY:    tw = 104; shut = 0.55f + 0.1f * sinf(T * 1.5f); break;
+    case BORED:     tw = 108; ox = lookX / 2; shut = 0.45f + 0.55f * blink; break;
     case CONFUSED:  ox = lookX / 2; shut = blink; if (s) { th = 40; toy = -26; } break;
     case HIDING:    th = 8; break;
     case LISTENING: tw = 108; th = 124 + voiceLevel * 3; ox = lookX + sacX; oy = lookY - voiceLevel * 2; shut = blink / 2; break;
     // Juniper's faces
-    case THINKING:  tw = 96; th = s ? 104 : 92; ox = 20 + 5 * sin(T * 1.3); oy = -14; shut = 0.18; break;  // up and away, mulling
-    case TALKING: { float lv = millis() - talkAt < 400 ? talkLevel : 2 + 2 * sin(T * 9);   // her voice, or a chatty bounce
+    case THINKING:  tw = 96; th = s ? 104 : 92; ox = 20 + 5 * sinf(T * 1.3f); oy = -14; shut = 0.18f; break;  // up and away, mulling
+    case TALKING: { float lv = millis() - talkAt < 400 ? talkLevel : 2 + 2 * sinf(T * 9);   // her voice, or a chatty bounce
                     tw = 110 - lv; th = 100 + lv * 4; ox = lookX + sacX; oy = lookY - lv; shut = blink / 2; break; }
-    case CURIOUS:   tw = s ? 100 : 112; th = s ? 86 : 132; ox = 22 * sin(T * 2.2); oy = s ? 8 : -6;     // one brow up, nosy look round
-                    shut = s ? 0.12 : blink; break;
-    case EXCITED:   tw = 114; th = 136; ox = lookX; bob = -(int)fabs(9 * sin(T * 13)); blush = true; break; // wide and bouncing
-    case SAD:       tw = 100; th = 92; ox = lookX / 3; oy = 16 + 2 * sin(T * 1.2); shut = blink; break;     // droopy, looking down
+    case CURIOUS:   tw = s ? 100 : 112; th = s ? 86 : 132; ox = 22 * sinf(T * 2.2f); oy = s ? 8 : -6;     // one brow up, nosy look round
+                    shut = s ? 0.12f : blink; break;
+    case EXCITED:   tw = 114; th = 136; ox = lookX; bob = -(int)fabsf(9 * sinf(T * 13)); blush = true; break; // wide and bouncing
+    case SAD:       tw = 100; th = 92; ox = lookX / 3; oy = 16 + 2 * sinf(T * 1.2f); shut = blink; break;     // droopy, looking down
     case ANNOYED:   tw = 108; th = 78; ox = lookX / 2; oy = 4; break;                                        // brows down, a flat look
     case WINK:      tw = s ? 112 : 104; th = s ? 64 : 120; ox = lookX; arc = s; blush = true; break;       // a wink, the right eye
     default: break;
   }
-  if (!arc && mood != SURPRISED && mood != SCARED) th += (s ? 1 : -1) * lookX * 0.35;   // the eye on the side she looks at grows
-  if (shut > 0.2) tw += 10 * shut;                                                       // squash as the lid comes down
+  if (!arc && mood != SURPRISED && mood != SCARED) th += (s ? 1 : -1) * lookX * 0.35f;   // the eye on the side she looks at grows
+  if (shut > 0.2f) tw += 10 * shut;                                                       // squash as the lid comes down
   // springy, like Juniper's rig: a new shape overshoots a little and settles
-  for (float left = dt; left > 0.0001; left -= 0.02) {                                   // small steps keep it steady
-    float h = left < 0.02 ? left : 0.02;
+  for (float left = dt; left > 0.0001f; left -= 0.02f) {                                   // small steps keep it steady
+    float h = left < 0.02f ? left : 0.02f;
     velW[s] += ((tw - curW[s]) * 170 - velW[s] * 15) * h; curW[s] += velW[s] * h;
     velH[s] += ((th - curH[s]) * 170 - velH[s] * 15) * h; curH[s] += velH[s] * h;
   }
@@ -218,18 +265,18 @@ void eyeGeom(int s) {
 void bigEye(int side) {                 // (takes a number, not an Eye: the Arduino IDE trips over struct parameters)
   const Eye &e = ey[side];
   int x = e.cx - e.w / 2, y = e.cy - e.h / 2, w = e.w, h = e.h, r = imin(26, h / 2);
-  rr(x - 6, y - 6, w + 12, h + 12, r + 6, eyeCol(0.35 + 0.1 * pulse));                 // glow
-  rr(x, y, w, h, r, eyeCol(0.85 + 0.15 * pulse));
+  rr(x - 6, y - 6, w + 12, h + 12, r + 6, eyeCol(0.35f + 0.1f * pulse));                 // glow
+  rr(x, y, w, h, r, eyeCol(0.85f + 0.15f * pulse));
   if (h > 16) for (int sy = y + 5; sy < y + h - 4; sy += 6)                           // scanlines
-    if (GY(sy) >= -2 && GY(sy) < BAND) rect(x + 5, sy, w - 10, 2, eyeCol(0.62));
-  int shY = y + (int)fmod(T * 70, h + 40) - 20;                                        // shimmer
+    if (GY(sy) >= -2 && GY(sy) < BAND) rect(x + 5, sy, w - 10, 2, eyeCol(0.62f));
+  int shY = y + (int)fmodf(T * 70, h + 40) - 20;                                        // shimmer
   if (h > 30 && shY > y + 4 && shY < y + h - 6) rect(x + 8, shY, w - 16, 3, LIGHT);
   if (h > 50 && !e.arc) {                                                              // her shine: a pixel glint that moves with the look
-    int gx = x + w / 5 + (int)(lookX * 0.25), gy = y + (mood == SAD || mood == ANNOYED ? h / 2 : h / 6) + (int)(lookY * 0.25);
+    int gx = x + w / 5 + (int)(lookX * 0.25f), gy = y + (mood == SAD || mood == ANNOYED ? h / 2 : h / 6) + (int)(lookY * 0.25f);
     rr(gx, gy, 12, 12, 2, WHITE); rr(gx + 15, gy + 15, 5, 5, 1, LIGHT);
   }
   if (mood == EXCITED && h > 60) {                                                     // twinkle
-    int sx = x + w / 4, sy = y + h / 4, k = 7 + (int)(4 * fabs(sin(T * 6 + side)));
+    int sx = x + w / 4, sy = y + h / 4, k = 7 + (int)(4 * fabsf(sinf(T * 6 + side)));
     rect(sx - k, sy - 1, 2 * k + 1, 3, WHITE); rect(sx - 1, sy - k, 3, 2 * k + 1, WHITE); circ(sx, sy, 3, WHITE);
   }
   if (e.arc) {                                                                         // closed and happy: an arch
@@ -239,9 +286,9 @@ void bigEye(int side) {                 // (takes a number, not an Eye: the Ardu
   int xin = side ? x - 7 : x + w + 7, xout = side ? x + w + 7 : x - 7;              // inner corner is towards the nose
   if (mood == SAD)     tri(xin, y - 8, xout, y - 8, xout, y + h * 45 / 100, BLACK);  // outer corners droop
   if (mood == ANNOYED) tri(xout, y - 8, xin, y - 8, xin, y + h * 45 / 100, BLACK);   // brows slant down to the nose
-  if (e.shut > 0.01) {                                                                 // eyelid
+  if (e.shut > 0.01f) {                                                                 // eyelid
     rect(0, 0, RW, y - 6 + (int)(e.shut * (h + 14)), BLACK);
-    if (e.shut > 0.85) rr(x, e.cy + h / 2 - 6, w, 6, 3, eyeCol(0.8));
+    if (e.shut > 0.85f) rr(x, e.cy + h / 2 - 6, w, 6, 3, eyeCol(0.8f));
   }
   if (e.blush) {                                                                       // pink cheeks under the outer corners
     int cy = y + (e.arc ? h * 3 / 4 + 6 : h + 10), cx = side ? x + w - 30 : x + 2;
@@ -253,7 +300,7 @@ void drawEye(int side) {
   int cx = RW / 2, cy = RH / 2;
   eR = COL[theme][0]; eG = COL[theme][1]; eB = COL[theme][2];
   if (mood == LOVE) {
-    int s = 30 + (((int)(T * 4)) % 4 == 0 ? 4 : 0), hy = cy - 12 + (int)(5 * sin(T * 6));
+    int s = 30 + (((int)(T * 4)) % 4 == 0 ? 4 : 0), hy = cy - 12 + (int)(5 * sinf(T * 6));
     circ(cx - s * 3 / 4, hy, s, PINK); circ(cx + s * 3 / 4, hy, s, PINK);
     tri(cx - s * 17 / 10, hy + s / 3, cx + s * 17 / 10, hy + s / 3, cx, hy + 2 * s + 8, PINK);
     circ(cx - s, hy - s / 3, 6, WHITE);
@@ -261,42 +308,114 @@ void drawEye(int side) {
   }
   if (mood == DIZZY) {
     float rot = T * 6 * (side ? -1 : 1);
-    for (float a = 0; a < 4 * PI; a += 0.18) circ(cx + 5.5 * a * cos(a + rot), cy + 5.5 * a * sin(a + rot), 5, MAIN);
+    for (float a = 0; a < 4 * 3.14159265f; a += 0.18f) circ(cx + 5.5f * a * cosf(a + rot), cy + 5.5f * a * sinf(a + rot), 5, MAIN);
     return;
   }
   if (mood == SCARED) { eR = SCARE[theme][0]; eG = SCARE[theme][1]; eB = SCARE[theme][2]; }
   if (mood == BORED)  { eR = eR * 7 / 10; eG = eG * 7 / 10; eB = eB * 7 / 10; }
   bigEye(side);
   if (side == 1 && mood == THINKING)                       // her thought dots, rising away from the eye, lit in turn
-    for (int i = 0, lit = ((int)(T * 2.5)) % 3; i < 3; i++) circ(36 - 12 * i, 44 - 16 * i, 3 + i, i == lit ? MAIN : DIM);
+    for (int i = 0, lit = ((int)(T * 2.5f)) % 3; i < 3; i++) circ(36 - 12 * i, 44 - 16 * i, 3 + i, i == lit ? MAIN : DIM);
   if (side == 1 && (mood == SLEEPY || mood == CONFUSED)) {   // little z / ? in the corner
     band.setTextColor(MAIN);
     band.setTextSize(imax(1, (mood == SLEEPY ? 3 : 4) >> gsh));
     band.setCursor(GX(RW - 34), GY(2));
-    band.print(mood == SLEEPY ? (((int)(T / 0.7)) % 2 ? "Z" : "z") : "?");
+    band.print(mood == SLEEPY ? (((int)(T / 0.7f)) % 2 ? "Z" : "z") : "?");
   }
 }
 
-// send `rows` rows of the strip buffer, columns x0 to x0+w, to screen s at row y
-void pushStrip(int s, int y, int rows, int x0, int w) {
+// sending to a screen: the SPI unit set to 32-bit words and send-only (the library reads back every byte it sends)
+R_SPI0_Type *spiR = nullptr;                                          // whichever SPI unit the screens are on (setup)
+uint8_t spiCR, spiDCR; uint16_t spiCMD;
+void spi32Begin() {
+  R_SPI0_Type *R = spiR;
+  spiCR = R->SPCR; spiDCR = R->SPDCR; spiCMD = R->SPCMD[0];
+  R->SPCR_b.SPE = 0;
+  R->SPDCR = R_SPI0_SPDCR_SPLW_Msk;                                   // word access
+  R->SPCMD_b[0].SPB = 2;                                              // 32 bits
+  R->SPCR = (spiCR & ~R_SPI0_SPCR_SPE_Msk) | R_SPI0_SPCR_TXMD_Msk;    // send only
+  R->SPCR_b.SPE = 1;
+}
+void spi32Words(const uint32_t *w, int n) {
+  R_SPI0_Type *R = spiR;
+  for (int i = 0; i < n; i++) { while (!R->SPSR_b.SPTEF) {} R->SPDR = w[i]; }
+}
+void spi32End() {
+  R_SPI0_Type *R = spiR;
+  while (!R->SPSR_b.SPTEF) {}
+  while (R->SPSR_b.IDLNF) {}                                          // the last word is out
+  R->SPCR_b.SPE = 0;
+  R->SPDCR = spiDCR; R->SPCMD[0] = spiCMD;
+  R->SPSR; R->SPSR = 0;
+  R->SPCR = spiCR;                                                    // as the library had it
+}
+// strip rows r0..r1-1, columns xa..xb-1 (both even) to screen s
+void sendWin(int s, int xa, int xb, int r0, int r1) {
+  int w = xb - xa;
+  if (w <= 0 || r1 <= r0) return;
   uint16_t *p = band.getBuffer();
-  if (w <= 0 || rows <= 0) return;
-  if (!FAST_SPI) { for (int r = 0; r < rows; r++) scr[s]->drawRGBBitmap(x0, y + r, p + r * SW + x0, w, 1); return; }
+  pxSent += w * (r1 - r0);
+  if (!FAST_SPI || !spiR) { for (int r = r0; r < r1; r++) scr[s]->drawRGBBitmap(xa, bandY + r, p + r * SW + xa, w, 1); return; }
+  scr[s]->setAddrWindow(xa, bandY + r0, w, r1 - r0);          // (the caller has the screen open: startWrite)
+  spi32Begin();
+  for (int r = r0; r < r1; r++) {
+    uint32_t *q = (uint32_t *)(p + r * SW + xa);
+    for (int i = 0; i < w / 2; i++) q[i] = __REV16(q[i]);            // the screen wants high byte first
+    spi32Words(q, w / 2);
+  }
+  spi32End();
+}
+void pushStrip(int s, int y, int rows, int x0, int w) {               // (tab mode: all of what changed)
+  unsigned long t0 = micros();
+  int xa = x0 & ~1, xb = imin(SW, (x0 + w + 1) & ~1);
   scr[s]->startWrite();
-  if (w == SW) {                                                  // whole rows: one block
-    int n = SW * rows;
-    for (int i = 0; i < n; i++) p[i] = (p[i] << 8) | (p[i] >> 8); // the screen wants high byte first
-    scr[s]->setAddrWindow(0, y, SW, rows);
-    SPI.transfer(p, n * 2);
-  } else {
-    scr[s]->setAddrWindow(x0, y, w, rows);
-    for (int r = 0; r < rows; r++) {
-      uint16_t *q = p + r * SW + x0;
-      for (int i = 0; i < w; i++) q[i] = (q[i] << 8) | (q[i] >> 8);
-      SPI.transfer(q, w * 2);
+  sendWin(s, xa, xb, 0, rows);
+  scr[s]->endWrite();
+  tPush += micros() - t0;
+}
+// the eyes' own area, in 32-pixel pieces per row: a piece only goes to the screen if it looks different from
+// last time (a fingerprint of each), so a still eye costs almost nothing and a moving one only what moved
+const int PB[8] = {0, RX, RX + 32, RX + 64, RX + 96, RX + 128, RX + RW, SW};   // pieces 0 and 6: outside the eyes
+uint16_t chHash[2][RH][5];
+bool chAll[2] = {true, true};                                         // the screen was cleared: send everything
+static inline uint16_t print32(const uint16_t *p) {
+  const uint32_t *w = (const uint32_t *)p;
+  uint32_t h = 0x9e3779b9u;
+#define HX(i) h = ((h << 5) | (h >> 27)) ^ w[i];                     // (cheap, and good enough to spot a change)
+  HX(0) HX(1) HX(2) HX(3) HX(4) HX(5) HX(6) HX(7) HX(8) HX(9) HX(10) HX(11) HX(12) HX(13) HX(14) HX(15)
+#undef HX
+  return h ^ (h >> 16);
+}
+void pushChanged(int s, int rows, int x0, int x1) {
+  unsigned long t0 = micros();
+  x0 = imax(0, x0 & ~1); x1 = imin(SW, (x1 + 1) & ~1);
+  uint8_t mask[BAND];
+  for (int r = 0; r < rows; r++) {
+    int er = bandY + r - RY;
+    uint8_t m = 0;
+    for (int k = 0; k < 7; k++) {
+      if (PB[k + 1] <= x0 || PB[k] >= x1) continue;
+      if (k == 0 || k == 6 || er < 0 || er >= RH) { m |= 1 << k; continue; }
+      uint16_t h = print32(band.getBuffer() + r * SW + PB[k]);
+      if (chAll[s] || h != chHash[s][er][k - 1]) { chHash[s][er][k - 1] = h; m |= 1 << k; }
     }
+    mask[r] = m;
+  }
+  tHash += micros() - t0;
+  uint8_t all = 0;                                                    // the pieces changed anywhere in this strip,
+  int r0 = rows, r1 = 0;                                              // over the rows from the first change to the last
+  for (int r = 0; r < rows; r++) if (mask[r]) { all |= mask[r]; r0 = imin(r0, r); r1 = r + 1; }
+  if (!all) { tPush += micros() - t0; return; }
+  scr[s]->startWrite();
+  for (int k = 0; k < 7; ) {                                          // one window per run of pieces (few windows: less fuss)
+    if (!(all & (1 << k))) { k++; continue; }
+    int j = k;
+    while (j + 1 < 7 && (all & (1 << (j + 1)))) j++;
+    sendWin(s, imax(x0, PB[k]), imin(x1, PB[j + 1]), r0, r1);         // (outside x0..x1 nothing changed)
+    k = j + 1;
   }
   scr[s]->endWrite();
+  tPush += micros() - t0;
 }
 
 // ---------------- Juniper and the cursor, drawn by the board over the eyes ----------------
@@ -341,7 +460,7 @@ void drawOverlays(int s) {
       const uint8_t *row = spr + r * spW;
       for (int c = 0; c < spW; c++) {
         uint8_t i = row[spF[s] ? spW - 1 - c : c];
-        if (i) band.fillRect(x + c * sc, y + r * sc - bandY, sc, sc, spPal[i]);
+        if (i) fRect(x + c * sc, y + r * sc - bandY, sc, sc, spPal[i]);
       }
     }
   }
@@ -371,6 +490,7 @@ extern Mode mode;
 extern int subDrawn, subN;
 void drawSubtitle();
 void renderEyes() {
+  unsigned long t0 = micros();
   static unsigned long lastAt = 0;
   unsigned long now = millis();
   dt = lastAt ? (now - lastAt) / 1000.0 : 0.04; if (dt > 0.1) dt = 0.1;
@@ -393,11 +513,16 @@ void renderEyes() {
   pulse = 0.5 + 0.5 * sin(T * 2.5);
   bool tab = mode == M_TAB;
   for (int s = 0; s < 2; s++) eyeGeom(s);
+  tGeom += micros() - t0;
   for (int s = 0; s < 2; s++) {
     if (tab && s == 0) continue;                                        // the left screen is the web page
     int x0, y0, x1, y1;                                                 // what changed on this screen
     if (!tab) {
-      x0 = RX; x1 = RX + RW;
+      const Eye &e = ey[s];                                             // just the eye's own columns, and last frame's
+      bool wide = e.full || (s == 1 && (mood == SLEEPY || mood == CONFUSED || mood == THINKING));
+      int l = wide ? 0 : imax(0, e.cx - e.w / 2 - 10), r = wide ? RW : imin(RW, e.cx + e.w / 2 + 10);
+      x0 = RX + imin(l, lastL[s]); x1 = RX + imax(r, lastR[s]);
+      lastL[s] = l; lastR[s] = r;
       y0 = RY + imin(ey[s].top, lastTop[s]); y1 = RY + imax(ey[s].bot, lastBot[s]);   // also wipe last frame
       lastTop[s] = ey[s].top; lastBot[s] = ey[s].bot;
     } else {
@@ -409,23 +534,41 @@ void renderEyes() {
     overlayDirty(s, x0, y0, x1, y1);
     x0 = imax(0, x0); y0 = imax(0, y0); x1 = imin(SW, x1); y1 = imin(240, y1);
     for (bandY = y0; bandY < y1; bandY += BAND) {
-      band.fillScreen(BLACK);
+      unsigned long te = micros();
+      int cx0 = 0, cx1 = SW;                                            // clear just the pieces in use
+      if (!tab) { for (int k = 0; k < 7; k++) if (PB[k + 1] > x0) { cx0 = PB[k]; break; }
+                  for (int k = 6; k >= 0; k--) if (PB[k] < x1) { cx1 = PB[k + 1]; break; } }
+      else { cx0 = x0 & ~1; cx1 = imin(SW, (x1 + 1) & ~1); }
+      for (int r = 0; r < BAND; r++) hspan(r, cx0, cx1, BLACK);
       int bx0 = RX, by0 = RY, bx1 = RX + RW, by1 = RY + RH;               // the eyes' own area
       if (!tab) { gox = RX; goy = RY; gsh = 0; drawEye(s); }
       else { gsh = 1; goy = TOY; gox = TLX; drawEye(0); gox = TRX; drawEye(1); bx0 = TLX; by0 = TOY; bx1 = TRX + RW / 2; by1 = TOY + RH / 2; }
-      band.fillRect(0, 0, bx0, BAND, BLACK); band.fillRect(bx1, 0, SW - bx1, BAND, BLACK);   // nothing of them outside it
-      if (by0 > bandY) band.fillRect(0, 0, SW, by0 - bandY, BLACK);
-      if (by1 < bandY + BAND) band.fillRect(0, by1 - bandY, SW, bandY + BAND - by1, BLACK);
+      unsigned long to = micros(); tEye += to - te;
+      fRect(0, 0, bx0, BAND, BLACK); fRect(bx1, 0, SW - bx1, BAND, BLACK);   // nothing of them outside it
+      if (by0 > bandY) fRect(0, 0, SW, by0 - bandY, BLACK);
+      if (by1 < bandY + BAND) fRect(0, by1 - bandY, SW, bandY + BAND - by1, BLACK);
       drawOverlays(s);
-      pushStrip(s, bandY, imin(BAND, y1 - bandY), x0, x1 - x0);
+      tOv += micros() - to;
+      if (tab) pushStrip(s, bandY, imin(BAND, y1 - bandY), x0, x1 - x0);
+      else pushChanged(s, imin(BAND, y1 - bandY), x0, x1);
     }
+    if (!tab) chAll[s] = false;
     if (s == 1 && y1 > 202) subDrawn = 0;                               // the subtitle was drawn over: again
   }
   gox = RX; goy = RY; gsh = 0;
+  unsigned long ts = micros();
   if (!tab) drawSubtitle();
+  tSub += micros() - ts;
   static int frames = 0; static unsigned long fpsAt = 0;         // frame rate in the Serial Monitor
   frames++;
-  if (now - fpsAt >= 2000) { char f[16]; snprintf(f, sizeof(f), "fps: %.1f", frames * 1000.0 / (now - fpsAt)); toPC(f); frames = 0; fpsAt = now; }
+  tDraw += micros() - t0;
+  if (now - fpsAt >= 2000) {                                     // and per frame: ms drawing (of which sending), ms in all
+    char f[96]; unsigned long span = now - fpsAt;
+    snprintf(f, sizeof(f), "fps: %.1f d%lu p%lu g%lu h%lu k%lu e%lu o%lu s%lu m%d", frames * 1000.0 / span, tDraw / 1000 / frames,
+             tPush / 1000 / frames, tGeom / 100 / frames, tHash / 100 / frames, pxSent / 100 / frames,
+             tEye / 100 / frames, tOv / 100 / frames, tSub / 100 / frames, (int)mood);
+    toPC(f); frames = 0; fpsAt = now; tDraw = tPush = tGeom = tHash = pxSent = tEye = tOv = tSub = 0;
+  }
 }
 
 // ---------------- subtitles (chat replies, typed under the right eye) ----------------
@@ -472,7 +615,7 @@ void text(int s, const char *t, int y, int size, uint16_t c) {
   scr[s]->setCursor(120 - (int)strlen(t) * 3 * size, y); scr[s]->print(t);
 }
 void clearBoth() { scr[0]->fillScreen(BLACK); scr[1]->fillScreen(BLACK); }
-void toEyes() { mode = M_EYES; clearBoth(); subDrawn = 0; for (int s = 0; s < 2; s++) { lastTop[s] = 0; lastBot[s] = RH; spMoved[s] = cuMoved[s] = true; } }
+void toEyes() { mode = M_EYES; clearBoth(); subDrawn = 0; for (int s = 0; s < 2; s++) { lastTop[s] = 0; lastBot[s] = RH; lastL[s] = 0; lastR[s] = RW; spMoved[s] = cuMoved[s] = true; chAll[s] = true; } }
 void toTab() { toEyes(); mode = M_TAB; }
 void show(Mode m, unsigned long ms) { mode = m; infoUntil = millis() + ms; lastShown = -1; clearBoth(); }
 void flashMsg(const char *s, unsigned long ms, const char *right = "") {
@@ -601,7 +744,7 @@ void zStart(Stream &in, const char *c) {
   if (c[1] == 't') { if (c[2] == '1') { if (mode != M_TAB) toTab(); } else if (mode == M_TAB) toEyes(); return; }   // Zt1 / Zt0
   int m = 3, xl = 0, xr = 0, y = 0, w = 0, h = 0, f = 0, sc = 1, clr = 0;
   sscanf(c + 1, "%d,%d,%d,%d,%d,%d,%d,%d,%d", &m, &xl, &xr, &y, &w, &h, &f, &sc, &clr);
-  if (w < 1 || h < 1 || sc < 1 || sc > 8 || w * sc > 240 || h * sc > 240 || w * (f ? 1 : 2) > 480) { in.println("z!"); return; }
+  if (w < 1 || h < 1 || sc < 1 || sc > 6 || w * sc > 240 || h * sc > 240 || w * (f ? 1 : 2) > 480) { in.println("z!"); return; }
   zMask = m; zXL = xl; zXR = xr; zY = y; zW = w; zH = h; zFmt = f; zSc = sc; zRow = zFill = 0;
   if (mode == M_TAB) {                                  // the page: left screen only, as it is
     if (m != 1 || sc != 1 || f) { in.println("z!"); return; }
@@ -801,6 +944,7 @@ void setup() {
   pinMode(10, OUTPUT); pinMode(7, OUTPUT); digitalWrite(10, HIGH); digitalWrite(7, HIGH);   // both deselected
   scr[0]->begin(SPI_HZ); scr[1]->begin(SPI_HZ);
   scr[0]->setRotation(ROT_L); scr[1]->setRotation(ROT_R);
+  spiR = R_SPI0->SPCR_b.SPE ? R_SPI0 : (R_SPI1->SPCR_b.SPE ? R_SPI1 : nullptr);   // the unit the screens just started
   PINK = c565(255, 90, 150);
   int saved = EEPROM.read(0);
   setTheme(saved < 5 ? saved : 0);
@@ -894,7 +1038,7 @@ void loop() {
   static unsigned long nextFrame = 0;
   if ((mode == M_EYES || mode == M_TAB) && now >= nextFrame) {        // steady pacing
     nextFrame += FRAME_MS;
-    if (now - nextFrame > 200) nextFrame = now;                      // fell far behind: catch up
+    if ((long)(now - nextFrame) > 200) nextFrame = now;              // fell far behind: catch up
     renderEyes();
   }
 }
