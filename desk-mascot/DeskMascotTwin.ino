@@ -62,7 +62,7 @@ const unsigned long BORED_AFTER = 300000;
 // mood numbers must match the phone page (HOT and COLD are unused); new ones go at the end
 enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED, LISTENING,
             THINKING, TALKING, CURIOUS, EXCITED, SAD, ANNOYED, WINK, NMOODS };
-enum Mode { M_EYES, M_TIME, M_DATE, M_MSG, M_PIC };
+enum Mode { M_EYES, M_TIME, M_DATE, M_MSG, M_PIC, M_STREAM };   // M_STREAM: videos and Juniper visiting, from the PC
 
 Adafruit_GC9A01A eyeL(10, 9, -1), eyeR(7, 9, -1);    // reset pin is handled by hand (shared)
 Adafruit_GC9A01A *scr[2] = {&eyeL, &eyeR};
@@ -476,16 +476,60 @@ void toPC(const char *s) {
 }
 
 // Juniper's lines (USB or Wi-Fi) are put in the same queue as the phone's commands
-char usbBuf[21], netBuf[21];             // (plain arrays: the Arduino IDE trips over struct parameters)
+// ---------------- frames from the PC: videos, and Juniper herself visiting ----------------
+// Z<screens>,<x left>,<x right>,<y>,<w>,<h>,<format>,<scale>,<clear>  then w*h pixels (format 0: 2 bytes each,
+// RGB565 high byte first; 1: 1 byte, RGB332), drawn at x,y on the left (screens 1) and/or right (2) screen, each
+// pixel scale x scale. Answered with "z" once drawn, so the PC never sends faster than the screens draw.
+// "Ze" ends it (back to the eyes); so do 3 s without a frame.
+Stream *zIn = nullptr;
+int zMask, zXL, zXR, zY, zW, zH, zFmt, zSc, zRow, zFill;
+unsigned long zAt = 0, streamAt = 0;
+bool showing() { return mode == M_PIC || mode == M_STREAM; }   // something's on the screens: eyes stay away
+void zStart(Stream &in, const char *c) {
+  if (c[1] == 'e') { if (mode == M_STREAM) toEyes(); return; }
+  int m = 3, xl = 0, xr = 0, y = 0, w = 0, h = 0, f = 0, sc = 1, clr = 0;
+  sscanf(c + 1, "%d,%d,%d,%d,%d,%d,%d,%d,%d", &m, &xl, &xr, &y, &w, &h, &f, &sc, &clr);
+  if (w < 1 || h < 1 || sc < 1 || sc > 8 || w * sc > 240 || h * sc > 240 || w * (f ? 1 : 2) > 480) { in.println("z!"); return; }
+  zMask = m; zXL = xl; zXR = xr; zY = y; zW = w; zH = h; zFmt = f; zSc = sc; zRow = zFill = 0;
+  if (mode != M_STREAM || clr) { clearBoth(); subDrawn = 0; }
+  mode = M_STREAM; zIn = &in; zAt = streamAt = millis();
+}
+void zRead() {
+  uint8_t  *row = (uint8_t *)band.getBuffer();          // borrows the eye strip buffer (the eyes aren't drawn now)
+  uint16_t *blk = band.getBuffer() + 256;
+  int rowBytes = zW * (zFmt ? 1 : 2), lw = zW * zSc;
+  unsigned long t0 = millis();
+  while (zIn && millis() - t0 < 25) {                   // a little at a time, so Bluetooth and the rest keep going
+    int n = zIn->available();
+    if (n <= 0) break;
+    zFill += zIn->readBytes(row + zFill, imin(n, rowBytes - zFill));
+    if (zFill < rowBytes) continue;
+    for (int x = 0; x < zW; x++) {
+      uint16_t c;
+      if (!zFmt) c = (row[2 * x] << 8) | row[2 * x + 1];
+      else { uint8_t v = row[x]; c = ((v >> 5) * 31 / 7) << 11 | (((v >> 2) & 7) * 63 / 7) << 5 | (v & 3) * 31 / 3; }
+      for (int k = 0; k < zSc; k++) blk[x * zSc + k] = c;
+    }
+    for (int k = 1; k < zSc; k++) memcpy(blk + k * lw, blk, lw * 2);
+    for (int s = 0; s < 2; s++) if (zMask & (1 << s)) scr[s]->drawRGBBitmap(s ? zXR : zXL, zY + zRow * zSc, blk, lw, zSc);
+    zFill = 0; zAt = millis();
+    if (++zRow >= zH) { zIn->println("z"); zIn = nullptr; streamAt = millis(); }
+  }
+  if (zIn && millis() - zAt > 2000) zIn = nullptr;       // the rest never came: give up on that one
+}
+
+char usbBuf[41], netBuf[41];             // (plain arrays: the Arduino IDE trips over struct parameters)
 int usbN = 0, netN = 0;
 void readLines(Stream &in, char *buf, int &n) {
-  for (int i = 0; i < 256 && in.available() > 0; i++) {
+  for (int i = 0; i < 256 && zIn != &in && in.available() > 0; i++) {   // (stops when a frame's pixels follow)
     char ch = in.read();
-    if (ch != '\n' && ch != '\r') { if (n < 20) buf[n++] = ch; continue; }
+    if (ch != '\n' && ch != '\r') { if (n < 40) buf[n++] = ch; continue; }
     if (!n) continue;
     buf[n] = 0; n = 0;
     if (strchr("IABEG", buf[0])) continue;             // pictures and phone chat only come over Bluetooth
     if (buf[0] == 'J' && &in == &Serial) usbJunAt = millis() | 1;
+    if (buf[0] == 'Z') { zStart(in, buf); continue; }
+    buf[20] = 0;
     int nx = (qHead + 1) % QN;
     if (nx != qTail) { memcpy(q[qHead], buf, 21); qHead = nx; }
   }
@@ -531,7 +575,7 @@ void fromJuniper(const char *c) {
   }
   if (k && strchr("tsnz", k)) junHeld = k;
   if (!same && k != 'z' && k != 'i' && !fresh) interact();   // her doings wake it up; her falling asleep doesn't
-  if (!fresh && (k == 't' || k == 's' || k == 'n') && mode != M_EYES && mode != M_PIC) toEyes();
+  if (!fresh && (k == 't' || k == 's' || k == 'n') && mode != M_EYES && !showing()) toEyes();
 }
 
 void handle(const char *c) {
@@ -541,7 +585,7 @@ void handle(const char *c) {
   switch (c[0]) {
     case 'T': { unsigned long e = strtoul(c + 1, 0, 10); if (e > 1700000000UL) { RTCTime t((time_t)e); RTC.setTime(t); } break; }
     case 'M':
-      if (mode != M_EYES && mode != M_PIC) { toEyes(); }
+      if (mode != M_EYES && !showing()) { toEyes(); }
       interact();
       for (int m = 0; m < NMOODS; m++) until[m] = 0;
       if (v > 0 && v < 12) hold(PICK[v], v == 1 ? 5000 : v == 5 ? 6000 : v == 6 || v == 7 ? 4000 : v == 8 ? 5000 : 3000);
@@ -553,7 +597,7 @@ void handle(const char *c) {
                 phoneLookAt = now; break; }
     case 'S': if (!on(DIZZY)) { interact(); hold(DIZZY, 2500); } break;
     case 'N': if (!cdNoise || now - cdNoise > 10000) { cdNoise = now; interact(); hold(SURPRISED, 2500); } break;
-    case 'P': if (mode != M_EYES && mode != M_PIC) { toEyes(); }
+    case 'P': if (mode != M_EYES && !showing()) { toEyes(); }
               interact(); hold(WINK, 700); hold(HAPPY, 3000); break;      // a wink, then happy
     case 'V':
       if (v > 0) { if (!on(LISTENING)) { talkStart = now; interact(); } voiceLevel = imin(v, 9); hold(LISTENING, 700); }
@@ -566,7 +610,7 @@ void handle(const char *c) {
       break;
     case 'X': say[0] = 0; break;
     case 'W': strncat(say, c + 1, sizeof(say) - 1 - strlen(say)); break;
-    case 'Y': if (say[0]) { interact(); if (mode != M_EYES) toEyes(); startSubtitle(); } break;
+    case 'Y': if (say[0] && mode != M_STREAM) { interact(); if (mode != M_EYES) toEyes(); startSubtitle(); } break;
     case 'I': picStart(c); break;
     case 'K': if (mode == M_PIC) toEyes(); break;
     case 'D': show(v ? M_DATE : M_TIME, 4000); break;
@@ -652,7 +696,8 @@ void setup() {
 void loop() {
   unsigned long now = millis();
   if (bleOk) BLE.poll();
-  readLines(Serial, usbBuf, usbN);                                            // Juniper, over USB
+  if (zIn) zRead();                                                    // a frame from the PC, coming in
+  readLines(Serial, usbBuf, usbN);                                     // Juniper, over USB
   if (wifiUp) {                                                        // ... or over Wi-Fi
     WiFiClient c = tcp.accept();
     if (c) pc = c;
@@ -680,7 +725,10 @@ void loop() {
     if (saveAt && now > saveAt && !conn) { saveAt = 0; if (EEPROM.read(0) != theme) EEPROM.write(0, theme); }
   }
   if (mode == M_PIC) picDrain();
+  else if (mode == M_STREAM) { if (!zIn && now - streamAt > 3000) toEyes(); }   // the PC stopped sending
   else if (mode != M_EYES) { drawInfo(); if (now > infoUntil) toEyes(); }
+  static unsigned long beat = 0;                                       // "still here" for the PC's Wi-Fi link
+  if (mode != M_EYES && now - beat > 2000) { beat = now; toPC("."); }
   if (mode == M_PIC && now > infoUntil) toEyes();
 
   static unsigned long nextFrame = 0;

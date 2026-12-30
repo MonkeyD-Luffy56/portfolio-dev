@@ -20,6 +20,15 @@ Libraries: Adafruit GC9A01A, Adafruit GFX, ArduinoBLE.
 - While Juniper walks or climbs on the PC screen the eyes follow her (`L` lines).
 - New moods for the phone: `M7` curious, `M8` thinking, `M9` excited, `M10` sad, `M11` annoyed. Her `Ju` sad and `Ja` annoyed too. The status line has a sixth number: 1 while Juniper is linked.
 
+## Videos and Juniper visiting (from ClaudeVoice)
+
+ClaudeVoice can put pictures on the two screens over the USB cable or Wi-Fi:
+
+- **Videos:** say "play *name* on the desk mascot" (it finds the file in Videos, Downloads, Desktop…), or ask Juniper. Same picture on both eyes, cropped square, sound on the PC; "stop the video" ends it. About 120×120 at 2× over USB (16-bit colour), 80×80 at 3× over Wi-Fi (8-bit colour, slower). The frame rate depends on how fast the screens draw: expect roughly 8-12 fps over USB, a few over Wi-Fi.
+- **Juniper visiting:** now and then (or when you say "go to the desk mascot") she walks off the side of the PC screen and appears on the robot: in on one eye, a look round, across the gap to the other eye, a wave, and off, back onto the PC screen. She talks and feels while she's there. "Come back" brings her back early.
+- **Your voice:** while you talk to her, the eyes widen with how loud you are (only the loudness is sent).
+- Protocol: `Z<screens>,<x left>,<x right>,<y>,<w>,<h>,<format>,<scale>,<clear>` then the pixels (format 0: RGB565 high byte first, 1: RGB332); the board answers `z` once drawn, so the PC never sends faster than it can draw. `Ze` ends it (so do 3 s without a frame).
+
 ## Chatbot (Claude, as Juniper)
 
 The phone page's chat box goes to Claude, not Gemini: phone → Bluetooth → board → USB → ClaudeVoice, which asks Claude (on your own Claude plan, no API key) and sends the reply back the same way. It's typed on the eyes and read out on the phone.
