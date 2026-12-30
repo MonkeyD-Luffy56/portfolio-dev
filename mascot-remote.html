@@ -123,6 +123,7 @@ button:disabled{opacity:.4}
 </style>
 <h2>Mood</h2>
 <div class="grid" id="moods"></div>
+<p class="note" style="margin:-2px 2px 10px">Curious, Thinking and Excited are Juniper's faces. Plug the mascot into the PC running JuniperAI and its eyes follow her too: thinking, talking, listening, asleep and her moods, with her replies as subtitles.</p>
 <div class="two"><button id="pet">Pet it</button><button id="mute">Mute</button><button id="dTime">Show time</button><button id="dDate">Show date</button></div>
 <style>
 .pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -165,10 +166,10 @@ button:disabled{opacity:.4}
 const SVC='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0001',CMD='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0002',STAT='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0003',IMG='a5c3f000-7b2a-4d1e-9c3a-2f6d8e1b0004';
 const THEMES=[['Amber','#ffa51e'],['Blue','#3caaff'],['Coral','#ff6e5a'],['Lilac','#c896ff'],['Green','#78f08c']];
 const SCARED=['#aad2ff','#fff096','#a0f0ff','#b4ffd2','#e1beff'];
-const MOODNAME=['Normal','Happy','Love','Sleepy','Hot','Cold','Surprised','Dizzy','Confused','Scared','Hiding','Bored','Listening'];
-const BUTTONS=[['Normal',0],['Happy',1],['Love',2],['Surprised',3],['Dizzy',4],['Sleepy',5],['Confused',6]];
+const MOODNAME=['Normal','Happy','Love','Sleepy','Hot','Cold','Surprised','Dizzy','Confused','Scared','Hiding','Bored','Listening','Thinking','Talking','Curious','Excited'];
+const BUTTONS=[['Normal',0],['Happy',1],['Love',2],['Surprised',3],['Dizzy',4],['Sleepy',5],['Confused',6],['Curious',7],['Thinking',8],['Excited',9]];
 const $=id=>document.getElementById(id);
-let dev=null,cmd=null,img=null,busy=Promise.resolve(),pending=0,theme=0,mood=0,silent=false,tempTxt='',timeTxt='';
+let dev=null,cmd=null,img=null,busy=Promise.resolve(),pending=0,theme=0,mood=0,silent=false,tempTxt='',timeTxt='',juniper=false;
 
 // ---------- face preview ----------
 function eye(cx,w,h,dy,col){return `<rect x="${cx-w/2}" y="${115-h/2+dy}" width="${w}" height="${h}" rx="${Math.min(14,h/2)}" fill="${col}"/>`}
@@ -189,6 +190,10 @@ function drawFace(){
     case 10:s=both(56,4);break;
     case 11:s=both(60,34,c+'b0');break;
     case 12:s=eye(75,60,74,-4,c)+eye(165,60,74,-4,c);break;
+    case 13:s=eye(88,50,50,-8,c)+eye(178,50,56,-8,c)+[[150,74,3],[138,60,4],[128,45,5]].map(([x,y,r],i)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${c}" opacity="${i===1?1:.45}"/>`).join('');break;   // Juniper: thinking, with thought dots
+    case 14:s=both(58,72);break;                                    // Juniper: talking
+    case 15:s=eye(70,62,74,-6,c)+eye(160,54,44,8,c);break;           // curious: one brow up
+    case 16:s=both(64,76)+[59,149].map(x=>`<path d="M${x-9} 96h18M${x} 87v18" stroke="#fff" stroke-width="3" stroke-linecap="round"/>`).join('');break;   // excited, with a twinkle
     default:s=both(56,64);
   }
   $('face').innerHTML=`<g class="eyes">${s}</g>`;
@@ -217,6 +222,8 @@ function onStatus(e){
   const p=new TextDecoder().decode(e.target.value).split(',').map(Number);
   if(p.length<5)return;
   mood=p[0];theme=p[1];silent=!!p[3];
+  const j=p.length>5&&p[5]===1;                                    // the PC's Juniper is linked by USB
+  if(j!==juniper){juniper=j;setConnected(true,'Connected to '+(dev&&dev.name||'DeskMascot')+(j?' · Juniper linked':''))}
   const noTemp=p[2]<=-9000;                                       // twin-screen version has no sensor
   tempTxt=noTemp?'':(p[2]/10).toFixed(1)+' C';$('sTemp').textContent=noTemp?'–':(p[2]/10).toFixed(1)+'°';
   const h=Math.floor(p[4]/60),m=p[4]%60;
@@ -229,7 +236,7 @@ async function connect(){
   try{
     setConnected(false,'Looking for DeskMascot…');
     dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}],optionalServices:[SVC]});
-    dev.addEventListener('gattserverdisconnected',()=>{cmd=null;img=null;mediaRun++;setConnected(false,'Disconnected')});
+    dev.addEventListener('gattserverdisconnected',()=>{cmd=null;img=null;juniper=false;mediaRun++;setConnected(false,'Disconnected')});
     const srv=await (await dev.gatt.connect()).getPrimaryService(SVC);
     cmd=await srv.getCharacteristic(CMD);
     try{img=await srv.getCharacteristic(IMG)}catch(e){img=null}

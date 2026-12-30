@@ -10,6 +10,15 @@ Phone remote: open https://tanmay-shivsharan.vercel.app/mascot-remote.html in th
 
 Libraries: Adafruit GC9A01A, Adafruit GFX, ArduinoBLE.
 
+## Juniper (JuniperAI on the PC)
+
+`DeskMascotTwin.ino` also listens on its USB cable. Plug the board into the PC that runs JuniperAI and its eyes follow her: thinking (eyes up and away, thought dots), talking (eyes bounce with her voice), listening, asleep, her moods, and her replies typed as subtitles. The phone page keeps working over Bluetooth at the same time and shows "Juniper linked".
+
+- Same one-line commands as Bluetooth, plus `J` + a letter for her: `t` thinking, `s0`-`s9` talking, `n` listening, `z` asleep, `i` none of those; `h` happy, `e` excited, `c` curious, `w` surprised, `q` confused, `v` love, `f` nervous, `d` dizzy; `J?` asks who it is (the board answers `DESKMASCOT JUNIPER 1`), `J0` means she's closing.
+- Juniper only writes to a UNO R4 WiFi that answers `J?` that way, and lets go of the port while the Arduino IDE compiles or uploads. Close the IDE's Serial Monitor while she's linked.
+- Her ways are in the eyes even without her: curious looks round between moods, excited when you come back to the camera, a twinkle when something's exciting.
+- New moods for the phone: `M7` curious, `M8` thinking, `M9` excited. The status line has a sixth number: 1 while Juniper is linked.
+
 ## Chatbot
 
 The phone page has a chat box. Replies come from Gemini through `api/chat.js` (a Vercel function), show on the round screen and set the mascot's mood.

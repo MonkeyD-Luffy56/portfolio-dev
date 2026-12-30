@@ -5,6 +5,14 @@
     camera -> eyes follow you, voice -> listening face, chat -> subtitles, tilt, shake, moods,
     colours, photos/videos, clock.  No buttons, sensors or sound on the board itself.
 
+  JUNIPER LINK: plug the board into the PC by USB and run JuniperAI. She finds the board by herself and
+    its eyes follow her: thinking (looks up and away, thought dots), talking (eyes bounce with her voice),
+    listening, asleep, her moods, and her replies typed as subtitles. The phone page keeps working at the
+    same time over Bluetooth. Juniper lets go of the USB port while the Arduino IDE compiles, so Upload
+    still works; close the IDE's Serial Monitor while she's linked (only one program can use the port).
+  Juniper's ways, with or without her: nosy (curious looks round between moods), excited to see you
+    come back, thinking dots, a twinkle when something's exciting.
+
   WIRING (both screens share everything except CS)
     screen pin   LEFT eye   RIGHT eye
     SCL / SCK    D13        D13
@@ -33,8 +41,9 @@ const int ROT_L = 1, ROT_R = 3;      // screens are mounted facing opposite ways
                                       // 0 normal, 1 = 90, 2 = 180, 3 = 270 degrees; swap 1 and 3 if both are upside down
 const unsigned long BORED_AFTER = 300000;
 
-// mood numbers must match the phone page (HOT and COLD are unused)
-enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED, LISTENING, NMOODS };
+// mood numbers must match the phone page (HOT and COLD are unused); new ones go at the end
+enum Mood { NORMAL, HAPPY, LOVE, SLEEPY, HOT, COLD, SURPRISED, DIZZY, CONFUSED, SCARED, HIDING, BORED, LISTENING,
+            THINKING, TALKING, CURIOUS, EXCITED, NMOODS };
 enum Mode { M_EYES, M_TIME, M_DATE, M_MSG, M_PIC };
 
 Adafruit_GC9A01A eyeL(10, 9, -1), eyeR(7, 9, -1);    // reset pin is handled by hand (shared)
@@ -75,6 +84,10 @@ Mood mood = NORMAL, cycleMood = NORMAL;
 unsigned long cycleUntil = 0, lastInteract = 0, napUntil = 0, nextNap = 0, nextYawn = 0;
 bool napping = false, wasSpecial = false;
 int voiceLevel = 0;
+unsigned long juniperAt = 0, talkAt = 0;   // Juniper: her last line over USB, her last voice level
+char junHeld = 0;                          // the lasting state she set: t thinking, s talking, n listening, z asleep
+int talkLevel = 0;
+bool juniperLinked() { return juniperAt && millis() - juniperAt < 12000; }
 int hourNow() { RTCTime t; RTC.getTime(t); return t.getHour(); }
 void hold(Mood m, unsigned long ms) { until[m] = millis() + ms; }
 bool on(Mood m) { return millis() < until[m]; }
@@ -92,7 +105,7 @@ Mood pickMood() {
   for (int m = 0; m < NMOODS; m++) if (now < until[m]) special = true;
   if (wasSpecial && !special) { cycleMood = NORMAL; cycleUntil = now + random(4000, 7000); }
   wasSpecial = special;
-  const Mood first[] = {LOVE, SURPRISED, DIZZY, CONFUSED, LISTENING};
+  const Mood first[] = {LOVE, SURPRISED, DIZZY, SCARED, CONFUSED, LISTENING, TALKING, EXCITED, CURIOUS, THINKING};
   for (Mood m : first) if (on(m)) return m;
   if (h < 6) {                                         // night: short naps
     if (napping && now > napUntil) { napping = false; nextNap = now + random(40000, 90000); }
@@ -103,9 +116,9 @@ Mood pickMood() {
   if (on(SLEEPY)) return SLEEPY;
   if (on(HAPPY))  return HAPPY;
   if (now - lastInteract > BORED_AFTER) return BORED;
-  if (now > cycleUntil) {                              // normal 60 %, happy 30 %, confused 10 %
+  if (now > cycleUntil) {                              // normal 55 %, happy 25 %, curious 12 % (nosy, like Juniper), confused 8 %
     int r = random(100);
-    cycleMood = r < 60 ? NORMAL : r < 90 ? HAPPY : (cycleMood == CONFUSED ? NORMAL : CONFUSED);
+    cycleMood = r < 55 ? NORMAL : r < 80 ? HAPPY : r < 92 ? CURIOUS : (cycleMood == CONFUSED ? NORMAL : CONFUSED);
     cycleUntil = now + (cycleMood == NORMAL ? random(20000, 60000) : cycleMood == HAPPY ? random(8000, 15000) : random(3000, 5000));
   }
   return cycleMood;
@@ -143,6 +156,13 @@ void eyeGeom(int s) {
     case CONFUSED:  ox = lookX / 2; shut = blink; if (s) { th = 40; toy = -26; } break;
     case HIDING:    th = 8; break;
     case LISTENING: tw = 108; th = 124 + voiceLevel * 3; ox = lookX; oy = lookY - voiceLevel * 2; shut = blink / 2; break;
+    // Juniper's faces
+    case THINKING:  tw = 96; th = s ? 104 : 92; ox = 20 + 5 * sin(T * 1.3); oy = -14; shut = 0.18; break;  // up and away, mulling
+    case TALKING: { float lv = millis() - talkAt < 400 ? talkLevel : 2 + 2 * sin(T * 9);   // her voice, or a chatty bounce
+                    tw = 110 - lv; th = 100 + lv * 4; ox = lookX; oy = lookY - lv; shut = blink / 2; break; }
+    case CURIOUS:   tw = s ? 100 : 112; th = s ? 86 : 132; ox = 22 * sin(T * 2.2); oy = s ? 8 : -6;     // one brow up, nosy look round
+                    shut = s ? 0.12 : blink; break;
+    case EXCITED:   tw = 114; th = 136; ox = lookX; bob = -(int)fabs(9 * sin(T * 13)); break;           // wide and bouncing
     default: break;
   }
   float k = ease(11);
@@ -153,7 +173,7 @@ void eyeGeom(int s) {
   e.full = mood == LOVE || mood == DIZZY;
   e.top = e.full ? 0 : imax(0, e.cy - e.h / 2 - 8);
   e.bot = e.full ? RH : imin(RH, e.cy + e.h / 2 + 8);
-  if (s == 1 && (mood == SLEEPY || mood == CONFUSED)) e.top = 0;      // room for the z / ?
+  if (s == 1 && (mood == SLEEPY || mood == CONFUSED || mood == THINKING)) e.top = 0;      // room for the z / ? / dots
 }
 
 void bigEye(int side) {                 // (takes a number, not an Eye: the Arduino IDE trips over struct parameters)
@@ -165,6 +185,10 @@ void bigEye(int side) {                 // (takes a number, not an Eye: the Ardu
     if (sy >= bandY - 2 && sy < bandY + BAND) rect(x + 5, sy, w - 10, 2, eyeCol(0.62));
   int shY = y + (int)fmod(T * 70, h + 40) - 20;                                        // shimmer
   if (h > 30 && shY > y + 4 && shY < y + h - 6) rect(x + 8, shY, w - 16, 3, LIGHT);
+  if (mood == EXCITED && h > 60) {                                                     // twinkle
+    int sx = x + w / 4, sy = y + h / 4, k = 7 + (int)(4 * fabs(sin(T * 6 + side)));
+    rect(sx - k, sy - 1, 2 * k + 1, 3, WHITE); rect(sx - 1, sy - k, 3, 2 * k + 1, WHITE); circ(sx, sy, 3, WHITE);
+  }
   if (e.shut > 0.01) {                                                                 // eyelid
     rect(0, 0, RW, y - 6 + (int)(e.shut * (h + 14)), BLACK);
     if (e.shut > 0.85) rr(x, e.cy + h / 2 - 6, w, 6, 3, eyeCol(0.8));
@@ -190,6 +214,8 @@ void drawEye(int side) {
   if (mood == SCARED) { eR = SCARE[theme][0]; eG = SCARE[theme][1]; eB = SCARE[theme][2]; }
   if (mood == BORED)  { eR = eR * 7 / 10; eG = eG * 7 / 10; eB = eB * 7 / 10; }
   bigEye(side);
+  if (side == 1 && mood == THINKING)                       // her thought dots, rising away from the eye, lit in turn
+    for (int i = 0, lit = ((int)(T * 2.5)) % 3; i < 3; i++) circ(36 - 12 * i, 44 - 16 * i, 3 + i, i == lit ? MAIN : DIM);
   if (side == 1 && (mood == SLEEPY || mood == CONFUSED) && bandY == 0) {   // little z / ? in the corner
     band.setTextColor(MAIN);
     band.setTextSize(mood == SLEEPY ? 3 : 4);
@@ -347,8 +373,9 @@ void picDrain() {
 
 // ---------------- phone commands ----------------
 // T clock  M mood  C colour  L look  S shake  N noise  P pet  V voice  F face
-// X/W/Y chat subtitle  I/K picture  D0 show time  D1 show date
-const int QN = 10;
+// X/W/Y chat subtitle  I/K picture  D0 show time  D1 show date  J Juniper (see fromJuniper)
+// The same commands also come from Juniper over USB, one per line (pictures only over Bluetooth).
+const int QN = 16;
 char q[QN][21];
 volatile int qHead = 0, qTail = 0;
 volatile bool joined = false, phoneLeft = false;
@@ -372,17 +399,71 @@ void onImg(BLEDevice, BLECharacteristic ch) {
 void onJoin(BLEDevice) { joined = true; }
 void onLeave(BLEDevice) { phoneLeft = true; }
 
+// Juniper's USB lines are put in the same queue as the phone's commands
+char serBuf[21];
+int serN = 0;
+void readSerial() {
+  for (int i = 0; i < 64 && Serial.available() > 0; i++) {
+    char ch = Serial.read();
+    if (ch != '\n' && ch != '\r') { if (serN < 20) serBuf[serN++] = ch; continue; }
+    if (!serN) continue;
+    serBuf[serN] = 0; serN = 0;
+    if (serBuf[0] == 'I') continue;                    // pictures only come over Bluetooth
+    int nx = (qHead + 1) % QN;
+    if (nx != qTail) { memcpy(q[qHead], serBuf, 21); qHead = nx; }
+  }
+}
+
+// J + one letter, from Juniper. Lasting states (she repeats them every few seconds, so they end
+// by themselves if she's closed or the cable comes out): t thinking, s0-s9 talking with her voice level,
+// n listening, z asleep, i none of those.  Moods: h happy, e excited, c curious, w surprised,
+// q confused, v love, f nervous, d dizzy.  ? asks who this is, 0 means she's closing.
+void junClear() {                       // end the lasting state she set (not moods the phone set)
+  if (junHeld == 't') until[THINKING] = 0;
+  if (junHeld == 's') until[TALKING] = 0;
+  if (junHeld == 'n') { until[LISTENING] = 0; voiceLevel = 0; }
+  if (junHeld == 'z') until[SLEEPY] = 0;
+  junHeld = 0;
+}
+void fromJuniper(const char *c) {
+  unsigned long now = millis();
+  char k = c[1];
+  if (k == '?') { Serial.println("DESKMASCOT JUNIPER 1"); return; }
+  if (k == '0') { juniperAt = 0; junClear(); return; }
+  bool fresh = !juniperLinked(), same = k == junHeld;
+  juniperAt = now;
+  if (fresh) { interact(); hold(HAPPY, 2500); if (mode == M_EYES) flashMsg("JUNIPER", 1200); }
+  if (strchr("tsnzi", k) && !same) junClear();
+  switch (k) {
+    case 't': hold(THINKING, 8000); break;
+    case 's': talkLevel = constrain(atoi(c + 2), 0, 9); talkAt = now; hold(TALKING, 8000); break;
+    case 'n': voiceLevel = 3; hold(LISTENING, 8000); break;
+    case 'z': hold(SLEEPY, 8000); break;
+    case 'h': hold(HAPPY, 3000); break;
+    case 'e': hold(EXCITED, 3000); break;
+    case 'c': hold(CURIOUS, 4000); break;
+    case 'w': hold(SURPRISED, 1500); break;
+    case 'q': hold(CONFUSED, 3000); break;
+    case 'v': hold(LOVE, 3000); break;
+    case 'f': hold(SCARED, 2500); break;
+    case 'd': hold(DIZZY, 2500); break;
+  }
+  if (k && strchr("tsnz", k)) junHeld = k;
+  if (!same && k != 'z' && k != 'i' && !fresh) interact();   // her doings wake it up; her falling asleep doesn't
+  if (!fresh && (k == 't' || k == 's' || k == 'n') && mode != M_EYES && mode != M_PIC) toEyes();
+}
+
 void handle(const char *c) {
   unsigned long now = millis();
   int v = atoi(c + 1);
-  const Mood PICK[7] = {NORMAL, HAPPY, LOVE, SURPRISED, DIZZY, SLEEPY, CONFUSED};
+  const Mood PICK[10] = {NORMAL, HAPPY, LOVE, SURPRISED, DIZZY, SLEEPY, CONFUSED, CURIOUS, THINKING, EXCITED};
   switch (c[0]) {
     case 'T': { unsigned long e = strtoul(c + 1, 0, 10); if (e > 1700000000UL) { RTCTime t((time_t)e); RTC.setTime(t); } break; }
     case 'M':
       if (mode != M_EYES && mode != M_PIC) { toEyes(); }
       interact();
       for (int m = 0; m < NMOODS; m++) until[m] = 0;
-      if (v > 0 && v < 7) hold(PICK[v], v == 1 ? 5000 : v == 5 ? 6000 : v == 6 ? 4000 : 3000);
+      if (v > 0 && v < 10) hold(PICK[v], v == 1 ? 5000 : v == 5 ? 6000 : v == 6 || v == 7 ? 4000 : v == 8 ? 5000 : 3000);
       else { cycleMood = NORMAL; cycleUntil = now + random(4000, 7000); }
       break;
     case 'C': if (v >= 0 && v < 5 && v != theme) { setTheme(v); saveAt = now + 3000; if (mode == M_EYES) flashMsg(THEME[v], 1000); } break;
@@ -398,7 +479,7 @@ void handle(const char *c) {
       else if (on(LISTENING)) { until[LISTENING] = 0; voiceLevel = 0; if (now - talkStart > 1500) hold(HAPPY, 1500); }
       break;
     case 'F':
-      if (v == 1 && now - lastFace > 20000 && now - lastGreet > 30000) { lastGreet = now; interact(); hold(HAPPY, 2500); }
+      if (v == 1 && now - lastFace > 20000 && now - lastGreet > 30000) { lastGreet = now; interact(); hold(EXCITED, 1200); hold(HAPPY, 3000); }
       if (v == 1) lastFace = now;
       if (now - lastInteract > 5000) interact();
       break;
@@ -408,13 +489,14 @@ void handle(const char *c) {
     case 'I': picStart(c); break;
     case 'K': if (mode == M_PIC) toEyes(); break;
     case 'D': show(v ? M_DATE : M_TIME, 4000); break;
+    case 'J': fromJuniper(c); break;
   }
 }
 
-void sendStatus() {                    // mood, colour, no temperature (-9999), not muted, minutes
+void sendStatus() {                    // mood, colour, no temperature (-9999), not muted, minutes, Juniper linked
   RTCTime t; RTC.getTime(t);
   char s[32];
-  snprintf(s, sizeof(s), "%d,%d,-9999,0,%d", (int)mood, theme, t.getHour() * 60 + t.getMinutes());
+  snprintf(s, sizeof(s), "%d,%d,-9999,0,%d,%d", (int)mood, theme, t.getHour() * 60 + t.getMinutes(), juniperLinked() ? 1 : 0);
   statCh.writeValue(s);
 }
 
@@ -459,9 +541,10 @@ void setup() {
 
 void loop() {
   unsigned long now = millis();
+  if (bleOk) BLE.poll();
+  readSerial();                                                        // Juniper, over USB
+  while (qTail != qHead) { char c[21]; memcpy(c, q[qTail], 21); qTail = (qTail + 1) % QN; handle(c); }
   if (bleOk) {
-    BLE.poll();
-    while (qTail != qHead) { char c[21]; memcpy(c, q[qTail], 21); qTail = (qTail + 1) % QN; handle(c); }
     if (joined) { joined = false; interact(); hold(HAPPY, 3000); flashMsg("PHONE", 1200); }
     if (phoneLeft) { phoneLeft = false; BLE.advertise(); }
     static unsigned long st = 0;
