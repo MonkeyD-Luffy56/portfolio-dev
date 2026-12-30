@@ -71,7 +71,7 @@ const int RST_PIN = 8;
 
 // each screen is drawn in full-width strips through this small buffer (a whole screen won't fit in RAM),
 // and only the rows and columns that changed: the eyes, Juniper and the cursor all go into the same strip
-const int RW = 160, RH = 170, RX = 40, RY = 30, SW = 240, BAND = 22;
+const int RW = 160, RH = 170, RX = 40, RY = 30, SW = 240, BAND = 16;
 GFXcanvas16 band(SW, BAND);
 int bandY = 0;                        // which strip is being drawn (screen rows)
 int gox = RX, goy = RY, gsh = 0;      // where the eye being drawn sits; gsh 1 = half size (both eyes on one screen)
@@ -303,7 +303,7 @@ void pushStrip(int s, int y, int rows, int x0, int w) {
 // Q<w>,<h>,<colours> then the palette (2 bytes each, RGB565 high byte first) then w*h colour numbers (0: see-through):
 // her current pose.  O<screen>,<x>,<y>,<scale>,<flip>: where she is on a screen (top-left; she can be half off it,
 // or on both screens at once);  O-<screen> or O-: gone.  H<screen>,<x>,<y>: the cursor's tip;  H-: no cursor.
-const int SPW = 40, SPH = 24;
+const int SPW = 28, SPH = 20;                     // (her pose is 26x19: kept small, memory is tight)
 uint8_t spr[SPW * SPH], qBuf[64 + SPW * SPH];
 uint16_t spPal[32];
 int spW = 0, spH = 0;
@@ -886,7 +886,7 @@ void loop() {
   }
   if (mode == M_PIC) picDrain();
   else if (mode == M_STREAM) { if (!zIn && now - streamAt > 3000) toEyes(); }   // the PC stopped sending
-  else if (mode != M_EYES) { drawInfo(); if (now > infoUntil) toEyes(); }
+  else if (mode != M_EYES && mode != M_TAB) { drawInfo(); if (now > infoUntil) toEyes(); }
   static unsigned long beat = 0;                                       // "still here" for the PC's Wi-Fi link
   if (mode != M_EYES && now - beat > 2000) { beat = now; toPC("."); }
   if (mode == M_PIC && now > infoUntil) toEyes();
